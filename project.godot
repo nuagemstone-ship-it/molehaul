@@ -22,6 +22,8 @@ window/size/viewport_height=720
 
 [physics]
 
+3d/sleep_threshold_linear=0.04
+
 common/physics_ticks_per_second=90
 common/physics_jitter_fix=0.0
 3d/physics_engine="GodotPhysics3D"

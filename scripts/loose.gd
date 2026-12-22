@@ -9,6 +9,7 @@ var count: int = 1         ## how many pieces this one stands for (only when you
 var in_hand: bool = false
 var free_t: float = 99.0   ## seconds since you let go of it, so the magnet doesn't snatch it back
 var _clinks: int = 0
+var _was: Vector3 = Vector3.INF
 static var _grip: PhysicsMaterial
 
 
@@ -56,11 +57,28 @@ func _clink(_o: Node) -> void:
 
 func _physics_process(dt: float) -> void:
 	free_t += dt
+	if freeze or sleeping:
+		_was = global_position
+	else:
+		_was = keep_out_of_rock(self, _was)
 	if not freeze and get_contact_count() > 0:   # on the ground: come to rest quickly
 		linear_velocity *= exp(-5.0 * dt)
 		angular_velocity *= exp(-9.0 * dt)
 	if global_position.y < -110.0:
 		collect()
+
+
+## Small fast things can slip through thin rock between two physics steps. If that happened, put it back on the surface.
+static func keep_out_of_rock(b: RigidBody3D, was: Vector3) -> Vector3:
+	var now: Vector3 = b.global_position
+	if was.distance_squared_to(now) > 0.000004 and was.distance_squared_to(now) < 4.0:
+		var h: Dictionary = b.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(was, now, 1))
+		if not h.is_empty() and h["collider"] is StaticBody3D:
+			var n: Vector3 = h["normal"]
+			now = (h["position"] as Vector3) + n * 0.055
+			b.global_position = now
+			b.linear_velocity = b.linear_velocity.slide(n) * 0.5
+	return now
 
 
 static func nearest(tree: SceneTree, p: Vector3, reach: float) -> Loose:
@@ -85,7 +103,8 @@ func take() -> void:
 func let_go(v: Vector3) -> void:
 	in_hand = false
 	freeze = false
-	linear_velocity = v
+	sleeping = false
+	linear_velocity = v + Vector3.DOWN * 0.2   # never hangs in the air for a moment
 	free_t = 0.0
 	_clinks = 0
 	_layer(1)

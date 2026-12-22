@@ -62,7 +62,7 @@ func _ready() -> void:
 	w = main.get("world")
 	await tick(10)
 	var only: String = OS.get_environment("ONLY")
-	for step: String in ["start", "rest", "slopes", "run", "jump", "feel", "landing", "climb", "shove", "turn_by_wall", "drop", "economy", "backpack", "levels", "saves", "water", "lava", "rope", "gadgets", "upgrades", "restart", "reach", "fuzz"]:
+	for step: String in ["start", "rest", "slopes", "run", "jump", "feel", "landing", "climb", "shove", "turn_by_wall", "drop", "economy", "backpack", "levels", "saves", "let_go_gently", "drops", "water", "lava", "rope", "gadgets", "upgrades", "restart", "reach", "fuzz"]:
 		if only == "" or step in only.split(","):
 			await call(step)
 	print("RESULT: ", "ALL PASSED" if fails == 0 else "%d FAILED" % fails)
@@ -601,7 +601,6 @@ func backpack() -> void:
 	bag.freeze = false
 	bag.global_position = w.chute.global_position + Vector3.UP * 1.2
 	bag.linear_velocity = Vector3.ZERO
-	bag.sleeping = false
 	await tick(int(3.5 / DT))
 	ok("a backpack thrown in the barrel gets emptied and spat out", Game.coins - c0 == 5 * Game.value_of("gold") and bag.count() == 0 and bag.global_position.distance_to(w.chute.global_position) > 0.6, "+%d, lands %.1f m away" % [Game.coins - c0, bag.global_position.distance_to(w.chute.global_position)])
 	pl.teleport(bag.global_position + Vector3(0, 0.6, 0))
@@ -657,6 +656,73 @@ func saves() -> void:
 	Game.fresh()
 	Game.gear_saved = []
 	Game.changed.emit()
+
+
+func let_go_gently() -> void:
+	# a hand that opens without moving at all: the stone has to fall, at every frame rate
+	var l: Loose = Loose.make("iron")
+	w.add_child(l)
+	pl.teleport(Vector3(-1.0, -2.0, 3.0))
+	idle_hands()
+	await tick(30)
+	l.freeze = true
+	l.global_position = pl.paws[1].palm()
+	await tick(8)
+	grip(1, true)
+	await tick(int(0.8 / DT))
+	var y: float = l.global_position.y
+	var had: bool = pl.paws[1].held == l
+	grip(1, false)
+	await tick(int(1.2 / DT))
+	ok("a stone falls when you gently open your hand", had and y - l.global_position.y > 0.10, "%.2f m down, held: %s, %s" % [y - l.global_position.y, had, l.linear_velocity])
+	l.queue_free()
+
+
+## Every piece that ever drops must stay in the cave: no falling through the floor, no rolling off.
+func drops() -> void:
+	var before: Dictionary = {}
+	for n: Node in get_tree().get_nodes_in_group("loose"):
+		before[n] = true
+	var n_ores: int = 0
+	for n: Node in get_tree().get_nodes_in_group("ores"):
+		var o: Ore = n
+		if not o.broken:
+			o.shatter()
+			n_ores += 1
+	var from: Dictionary = {}
+	for n: Node in get_tree().get_nodes_in_group("loose"):
+		if not before.has(n):
+			from[n] = (n as Loose).global_position
+	await tick(int(9.0 / DT))
+	var lost: int = 0
+	var moving: int = 0
+	var far: float = 0.0
+	for n: Variant in from.keys():
+		if not is_instance_valid(n):
+			lost += 1
+			continue
+		var l: Loose = n
+		var p: Vector3 = l.global_position
+		if p.y < -90.0 or ray(p + Vector3.UP * 0.05, p + Vector3.DOWN * 1.0).is_empty():
+			lost += 1
+			if lost < 6:
+				print("  lost ", l.id, " from ", from[n], " to ", p, " v ", l.linear_velocity)
+		elif l.linear_velocity.length() > 0.3:
+			moving += 1
+		var flat: Vector3 = p - (from[n] as Vector3)
+		flat.y = 0.0
+		far = maxf(far, flat.length()) if p.y > (from[n] as Vector3).y - 3.0 else far
+	ok("every dropped piece stays in the cave and settles", lost == 0 and moving <= from.size() / 40, "%d ores, %d pieces, %d lost, %d still moving after 9 s, furthest roll %.1f m" % [n_ores, from.size(), lost, moving, far])
+	for n: Variant in from.keys():
+		if is_instance_valid(n):
+			(n as Loose).queue_free()
+	for n: Node in get_tree().get_nodes_in_group("ores"):
+		(n as Ore)._back = 0.05
+	await tick(int(1.2 / DT))
+	var back: int = 0
+	for n: Node in get_tree().get_nodes_in_group("ores"):
+		back += int(not (n as Ore).broken and (n as Ore)._vis.visible and (n as Ore)._vis.scale.x > 0.9)
+	ok("ore grows back", back == get_tree().get_nodes_in_group("ores").size(), "%d nodes, after %d s in the game" % [back, int(Ore.RESPAWN)])
 
 
 func lava() -> void:

@@ -39,6 +39,7 @@ var hook_state: int = 0                  ## 0 loaded, 1 flying out, 2 stuck in r
 var hook_at: Vector3 = Vector3.ZERO
 var _hook_to: Vector3 = Vector3.ZERO
 var _hook_hit: bool = false
+var _was: Vector3 = Vector3.INF
 
 
 static func make(what: String) -> Gear:
@@ -182,7 +183,8 @@ func drop(v: Vector3, spin: Vector3 = Vector3.ZERO) -> void:
 	leave()
 	state = LOOSE
 	_apply()
-	linear_velocity = v
+	sleeping = false
+	linear_velocity = v + Vector3.DOWN * 0.2
 	angular_velocity = spin
 	_clinks = 0
 	Game.dirty()
@@ -231,6 +233,10 @@ func follow(dt: float) -> void:
 		_squash = maxf(0.0, _squash - dt * 3.5)
 		var w: float = sin(_squash * 18.0) * _squash * 0.12
 		_vis.scale = Vector3(1.0 + w, 1.0 - w, 1.0 + w)
+
+
+func _physics_process(_dt: float) -> void:
+	_was = Loose.keep_out_of_rock(self, _was) if state == LOOSE and not freeze and not sleeping else global_position
 
 
 func _process(dt: float) -> void:
