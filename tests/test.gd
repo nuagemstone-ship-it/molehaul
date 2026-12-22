@@ -694,6 +694,14 @@ func drops() -> void:
 		if not before.has(n):
 			from[n] = (n as Loose).global_position
 	await tick(int(9.0 / DT))
+	for k: int in 6:   # a piece may still be on its way down a shaft: give those a little longer
+		var falling: int = 0
+		for n: Variant in from.keys():
+			if is_instance_valid(n) and (n as Loose).global_position.y > -90.0 and (n as Loose).linear_velocity.y < -0.6:
+				falling += 1
+		if falling == 0:
+			break
+		await tick(int(1.0 / DT))
 	var lost: int = 0
 	var moving: int = 0
 	var far: float = 0.0
