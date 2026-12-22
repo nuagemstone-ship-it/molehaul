@@ -34,6 +34,7 @@ var yaw: float = 0.0                ## which way your body faces
 var in_water: bool = false
 var _powered: bool = false          # true while sliding on speed your hands made
 var _push_t: float = 9.0            # seconds since your last push
+var _ground_t: float = 9.0          # seconds since your feet touched the ground
 var _wind: float = 0.0
 var _magnet_t: float = 0.0
 var _splash_t: float = 0.0
@@ -273,6 +274,7 @@ func _vr_move(dt: float) -> void:
 ## Everything that happens while no hand is holding you.
 func _fly(dt: float) -> void:
 	_push_t += dt
+	_ground_t = 0.0 if on_ground else _ground_t + dt
 	var before: float = Vector2(velocity.x, velocity.z).length()
 	var level: float = world.water_level(body.global_position) if world else -INF
 	var deep: float = clampf((level - (body.global_position.y - 0.42)) / 0.60, 0.0, 1.0)
@@ -295,7 +297,8 @@ func _fly(dt: float) -> void:
 		_steer(dt)
 	if world and world.lava_level(body.global_position) > body.global_position.y - 0.50:
 		_bounce()
-	if on_ground:
+	# at high frame rates feet lose touch with bumpy ground for a frame now and then: that must not make you slide further
+	if on_ground or (_ground_t < 0.06 and _push_t > 0.40 and velocity.y < 0.6):
 		# right after a push you keep your speed, otherwise your feet hold: no sliding about
 		var f: float = exp(-(Game.t("friction") if _push_t < 0.40 else 16.0) * dt)
 		velocity.x *= f

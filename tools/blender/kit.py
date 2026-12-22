@@ -68,7 +68,12 @@ def loft(path, rad, n=8, shape=None, caps=True, up=(0, 1, 0), closed=False, twis
         A, B = rings[i], rings[(i + 1) % k]
         for j in range(n): bm.faces.new((A[j], A[(j + 1) % n], B[(j + 1) % n], B[j]))
     if caps and not closed: bm.faces.new(rings[0][::-1]); bm.faces.new(rings[-1])
-    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-5); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); return obj(bm)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-5); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    if not caps and not closed:   # an open pipe has no inside Blender could know about: make it face away from its path
+        bm.normal_update(); s = 0.
+        for f in bm.faces: c = f.calc_center_median(); s += f.normal.dot(c - min(((c - a - (b - a) * min(1, max(0, (c - a).dot(b - a) / max((b - a).length_squared, 1e-12)))).length, k_, a + (b - a) * min(1, max(0, (c - a).dot(b - a) / max((b - a).length_squared, 1e-12)))) for k_, (a, b) in enumerate(zip(P, P[1:])))[2])
+        if s < 0: bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    return obj(bm)
 def hull(pts, bev=0.):
     bm = bmesh.new(); [bm.verts.new(p) for p in pts]; r = bmesh.ops.convex_hull(bm, input=bm.verts[:]); bmesh.ops.delete(bm, geom=[g for g in set(r["geom_interior"] + r["geom_unused"]) if isinstance(g, bmesh.types.BMVert)], context="VERTS")
     bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(7), verts=bm.verts[:], edges=bm.edges[:]); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); return bevel(obj(bm), bev, 1, 18)

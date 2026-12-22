@@ -209,6 +209,8 @@ func to_back() -> void:
 
 ## Follows your hand, belt or back. Called by the player once per picture.
 func follow(dt: float) -> void:
+	if state == HAND and paw == null:
+		return
 	match state:
 		HAND:
 			_in_hand = _in_hand.interpolate_with(_goal, 1.0 - exp(-24.0 * dt))

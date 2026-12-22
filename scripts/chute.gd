@@ -51,6 +51,20 @@ func _ready() -> void:
 	hop.position.y = 0.12
 	add_child(hop)
 	hop.body_entered.connect(_took)
+	var lip: Area3D = Area3D.new()   # a backpack only has to come close to the rim, the barrel pulls it in
+	lip.collision_layer = 0
+	lip.collision_mask = 2
+	var cs2: CollisionShape3D = CollisionShape3D.new()
+	var cy2: CylinderShape3D = CylinderShape3D.new()
+	cy2.radius = RIM
+	cy2.height = 0.60
+	cs2.shape = cy2
+	lip.add_child(cs2)
+	lip.position.y = 0.55
+	add_child(lip)
+	lip.body_entered.connect(func(o: Node3D) -> void:
+		if o is Gear and (o as Gear).kind == "bag":
+			_took(o))
 	_shown = float(Game.coins)
 	Game.changed.connect(_changed)
 	_changed()

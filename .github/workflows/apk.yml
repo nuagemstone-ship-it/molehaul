@@ -45,6 +45,13 @@ jobs:
           godot --headless --import
           timeout 600 godot --headless --fixed-fps 90 --path . res://tests/test.tscn 2>&1 | tee /tmp/test.log | grep -E "PASS|FAIL|RESULT|SCRIPT ERROR|Parse Error"
           grep -q "ALL PASSED" /tmp/test.log
+      - name: Draw every area once with the headset's renderer
+        run: |
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri >/dev/null 2>&1 || true
+          mkdir -p tests/raw
+          SHOT=start,shop,help,lake2,grotto,forge,ore_ruby LIBGL_ALWAYS_SOFTWARE=1 timeout 400 xvfb-run -a -s '-screen 0 1280x720x24' godot --rendering-method gl_compatibility --audio-driver Dummy --fixed-fps 30 --path . res://tests/shots.tscn 2>&1 | tee /tmp/shots.log | grep -E "draws|SHADER|rror" || true
+          ! grep -E "SHADER ERROR|Shader compilation failed|SCRIPT ERROR" /tmp/shots.log
+          python3 -c "import glob,os; f=glob.glob('tests/raw/*.png'); print(len(f),'pictures', [os.path.getsize(x)//1024 for x in f]); assert len(f)>=7 and min(os.path.getsize(x) for x in f)>150000"
       - name: Export the APK
         run: |
           set -euo pipefail

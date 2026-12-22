@@ -41,7 +41,7 @@ void fragment() {
 		vec3 h = normalize(VIEW + (VIEW_MATRIX * vec4(0.36, 0.82, 0.44, 0.0)).xyz);
 		vec3 e = COLOR.rgb * (lit + COLOR.a * 2.0);
 		e += shine * lit * (0.34 * smoothstep(0.90, 0.93, dot(n, h)) + COLOR.rgb * 0.30 * smoothstep(0.55, 0.75, side));
-		ALBEDO = COLOR.rgb;
+		ALBEDO = COLOR.rgb * 0.6;   // your headlamp only helps, it must not wash out the facets
 		EMISSION = mix(e, vec3(1.0), flash);
 	}
 	ROUGHNESS = 1.0;

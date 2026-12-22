@@ -383,10 +383,11 @@ func swing_at(ore: Ore, most: int) -> int:
 		swings += 1
 		var up: Vector3 = ore.out.cross(Vector3.UP).normalized()
 		pl.teleport(ore.global_position + ore.out * 0.85)
-		for k: int in 14:
+		var n: int = int(0.155 / DT)
+		for k: int in n:
 			pl.velocity = Vector3.ZERO
 			var c: XRController3D = pl.paws[1].ctrl
-			var ang: float = lerpf(1.2, -0.15, k / 13.0)
+			var ang: float = lerpf(1.2, -0.15, k / float(n - 1))
 			var dir: Vector3 = (-ore.out).rotated(up, ang)
 			c.global_transform = Transform3D(Basis.looking_at(dir, up.cross(dir)), ore.global_position + ore.out * 0.66)
 			await tick()
@@ -425,7 +426,7 @@ func economy() -> void:
 	var c: XRController3D = pl.paws[1].ctrl
 	pl.teleport(pick.global_position + Vector3.UP * 0.45 + w.shop.global_basis.z * 0.4)
 	c.global_position = pick.global_position + Vector3.UP * 0.06
-	await tick(4)
+	await tick(9)
 	grip(1, true)
 	await tick(4)
 	ok("grip picks up a tool", pl.paws[1].gear == pick)
@@ -455,9 +456,9 @@ func economy() -> void:
 	pl.teleport(Vector3(0, -1.6, 1))
 	pl.paws[1].ctrl.global_transform = Transform3D(Basis.IDENTITY, pl.head_pos() + Vector3(0.2, -0.3, -0.3))
 	pl.paws[0].ctrl.global_transform = Transform3D(Basis.from_euler(Vector3(0, 1.0, 0.5)), pl.head_pos() + Vector3(0.2, -0.27, -0.45))
-	await tick(3)
+	await tick(8)
 	grip(0, true)
-	await tick(3)
+	await tick(4)
 	ok("you can pass a tool between hands", pl.paws[0].gear == pick and pl.paws[1].gear == null)
 	# throw it: it stays where it lands
 	for k: int in 8:
@@ -476,7 +477,7 @@ func economy() -> void:
 	pl.teleport(st.global_position + Vector3.UP * 0.55)
 	pl.paws[1].ctrl.global_position = st.global_position + Vector3.UP * 0.1
 	st.global_basis = Basis.from_euler(Vector3(0.7, 1.9, -0.4))
-	await tick(3)
+	await tick(8)
 	var rel: Basis = pl.paws[1].ctrl.global_basis.inverse() * st.global_basis
 	grip(1, true)
 	await tick(3)
@@ -600,11 +601,12 @@ func backpack() -> void:
 	bag.freeze = false
 	bag.global_position = w.chute.global_position + Vector3.UP * 1.2
 	bag.linear_velocity = Vector3.ZERO
+	bag.sleeping = false
 	await tick(int(3.5 / DT))
 	ok("a backpack thrown in the barrel gets emptied and spat out", Game.coins - c0 == 5 * Game.value_of("gold") and bag.count() == 0 and bag.global_position.distance_to(w.chute.global_position) > 0.6, "+%d, lands %.1f m away" % [Game.coins - c0, bag.global_position.distance_to(w.chute.global_position)])
 	pl.teleport(bag.global_position + Vector3(0, 0.6, 0))
 	pl.paws[1].ctrl.global_position = bag.global_position + Vector3.UP * 0.1
-	await tick(4)
+	await tick(9)
 	grip(1, true)
 	await tick(6)
 	got = pl.paws[1].gear == bag
