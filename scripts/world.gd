@@ -526,7 +526,7 @@ func _decor(fire: Vector3) -> void:
 		m.tube(g + b * Vector3(0, 1.22, -1.1), g + b * Vector3(0, 1.22, 1.1), 0.035, 0.035, 6, Boards.DARK)
 		Boards.solid(self, Vector3(1.5, 0.9, 1.9), g + Vector3.UP * 0.45, t[1])
 	for c: Array in [[Vector3(7.4, 0, -2.4), 0.62, 0.3], [Vector3(7.9, 0, -1.6), 0.50, 1.0], [Vector3(7.5, 0.6, -2.2), 0.42, 0.9], [Vector3(-7.9, 0, -2.0), 0.55, 0.4], [Vector3(-3.9, 0, -4.6), 0.5, 0.7]]:
-		var g: Vector3 = ground(c[0])
+		var g: Vector3 = ground(Vector3((c[0] as Vector3).x, 0, (c[0] as Vector3).z))
 		var k: float = c[1]
 		var up: float = k * 0.46 + float((c[0] as Vector3).y) * 0.95
 		for y: int in 3:
