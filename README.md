@@ -9,13 +9,15 @@ https://github.com/nuagemstone-ship-it/molehaul/releases/latest/download/Molehau
 ## Controls in VR
 | Do this | What happens |
 |---|---|
-| Push the ground or walls | Move, jump, shove off |
-| Squeeze grip on rock | Hold on, pull yourself up |
-| Grip near a stone | Carry it, let go to throw it |
+| Push the ground, walls or water | Run, jump, shove off, swim |
+| Squeeze grip on a wall, ledge, rope or vine | Hold on, pull yourself up |
+| Grip a stone | Carry it at the angle you grabbed it, let go to throw |
 | Trigger near a stone | Put it in your pouch |
-| A or X | Pickaxe in or out of that hand |
+| Grip the pouch on your belt, tip it over the barrel | Sell what falls in |
+| A or X | Pickaxe in or out of that hand; grip its handle with the other hand to pass it |
 | Hold B or Y | Back to camp |
 | Right stick | Turn |
+| Leaf glider: both grips in the air, arms wide | Glide |
 
 ## Before a public release
 `test.keystore` is a throwaway signing key for test builds, and anyone can see it. Sign the version you publish with your own private key and never upload that key.

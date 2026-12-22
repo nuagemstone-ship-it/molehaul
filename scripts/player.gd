@@ -15,11 +15,13 @@ var velocity: Vector3 = Vector3.ZERO
 var on_ground: bool = false
 var spawn: Vector3 = Vector3(0, -2.0, 2.5)
 var flat: bool = false      ## true = no headset, keyboard and mouse
+var frozen: bool = false    ## true = pictures: nothing moves
 var scripted: bool = false  ## true = tests drive the paws
 
 var _hist: Array[Vector3] = []   # body speed on each recent tick of a push
 var _contact: bool = false
 var _contact_t: float = 0.0
+var _grab_launch: bool = false
 var _travel: Vector3 = Vector3.ZERO  # how far this push has moved you
 var _carry: Vector3 = Vector3.ZERO  # speed you had when your hand came down
 var _turn_ready: bool = true
@@ -27,9 +29,15 @@ var _home_t: float = 0.0
 var _fade: MeshInstance3D
 var _fade_mat: StandardMaterial3D
 var _fade_a: float = 1.0
-var _wrist: Label3D
-var _toast: Label3D
-var _toast_t: float = 0.0
+var pouch: Pouch
+var world: World
+var in_water: bool = false
+var _powered: bool = false          # true while sliding on speed your hands made
+var _wind: float = 0.0
+var _magnet_t: float = 0.0
+var _splash_t: float = 0.0
+var _leaf: Node3D
+var gliding: bool = false
 var _hud: Label
 var _pitch: float = 0.0
 var _swing_t: float = 0.0
@@ -74,9 +82,12 @@ func _ready() -> void:
 	lamp.spot_attenuation = 0.8
 	lamp.light_color = Color(1.0, 0.94, 0.82)
 	cam.add_child(lamp)
-	_build_labels()
+	pouch = Pouch.new()
+	add_child(pouch)
+	pouch.setup(self)
+	_build_fade()
+	_build_leaf()
 	Game.changed.connect(_refresh)
-	Game.toast.connect(show_toast)
 	_refresh()
 	teleport(spawn)
 
@@ -105,7 +116,7 @@ func enter_flat() -> void:
 	flat = true
 	for p: Paw in paws:
 		p.visible = false
-	_wrist.visible = false
+	pouch.visible = false
 	_hud = Label.new()
 	_hud.position = Vector2(18, 14)
 	_hud.add_theme_font_size_override("font_size", 20)
@@ -119,12 +130,22 @@ func enter_flat() -> void:
 	_refresh()
 
 
-func _physics_process(dt: float) -> void:
+## Runs once per picture the headset shows, so what you see never stutters against your hands.
+func _process(dt: float) -> void:
+	_fade_a = maxf(0.0, _fade_a - dt * 2.0)
+	_fade.visible = _fade_a > 0.01
+	_fade_mat.albedo_color.a = clampf(_fade_a, 0.0, 1.0)
+	if frozen:
+		return
+	dt = minf(dt, 0.05)
 	if flat:
 		_flat_move(dt)
 	else:
 		_vr_move(dt)
-	if body.global_position.y < -90.0:
+	pouch.step(dt)
+	_magnet(dt)
+	_late(dt)
+	if body.global_position.y < -95.0:
 		go_home()
 
 
@@ -169,10 +190,11 @@ func _vr_move(dt: float) -> void:
 			_travel = Vector3.ZERO
 			_hist.clear()
 		_contact_t += dt
+		_grab_launch = not grabs.is_empty()
 		var total: Vector3 = Vector3.ZERO
 		for p: Paw in use:
 			total += p.push
-		var step: Vector3 = _slide((total / use.size()).limit_length(0.4), false)
+		var step: Vector3 = _slide((total / use.size() * (1.0 if not grabs.is_empty() else Game.t("push"))).limit_length(0.4), false)
 		origin.global_position += step
 		if _contact_t > dt * 2.5:   # the first moment only cancels your landing speed
 			_hist.append(step / dt)
@@ -191,17 +213,97 @@ func _vr_move(dt: float) -> void:
 	else:
 		if _contact:
 			_launch(_best_push())
-		velocity.y -= Game.t("gravity") * dt
-		if on_ground:
-			var f: float = exp(-4.0 * dt)
-			velocity.x *= f
-			velocity.z *= f
-		velocity = velocity.limit_length(22.0)
-		origin.global_position += _slide(velocity * dt + lift, true)
+		if on_ground and not _powered and lift.length() < 0.001 and velocity.length() < 0.01 and body.move_and_collide(Vector3.DOWN * 0.03, true, 0.002) != null:
+			velocity = Vector3.ZERO   # sitting still: really still, even on a slope
+		else:
+			_fly(dt)
+			origin.global_position += _slide(velocity * dt + lift, true)
 	for p: Paw in paws:
 		p.swing(dt)
 		p.grip_edge = false
 		p.trigger_edge = false
+
+
+## Everything that happens while no hand is holding you.
+func _fly(dt: float) -> void:
+	var before: float = Vector2(velocity.x, velocity.z).length()
+	var level: float = world.water_level(body.global_position) if world else -INF
+	var deep: float = clampf((level - (body.global_position.y - 0.42)) / 0.50, 0.0, 1.0)
+	if (deep > 0.25) != in_water:
+		in_water = deep > 0.25
+		if absf(velocity.y) > 1.2 and _splash_t <= 0.0:
+			_splash_t = 0.5
+			var at: Vector3 = Vector3(body.global_position.x, level, body.global_position.z)
+			Sfx.play("splash", at, clampf(absf(velocity.y) - 6.0, -8.0, 2.0))
+			MeshLib.burst(get_parent(), at, Vector3.UP, 18, Color(0.80, 0.97, 1.0), 0.05, 1.5 + absf(velocity.y) * 0.45, 9.0, 0.8)
+	_splash_t -= dt
+	gliding = false
+	velocity.y -= Game.t("gravity") * dt * (1.0 - 1.55 * deep)
+	if deep > 0.0:
+		velocity *= exp(-1.7 * deep * dt)
+		for p: Paw in paws:   # swim: pull the water back and you go forward
+			if p.pos.y < level and p.state != Paw.GRAB and p.speed > 0.4:
+				velocity += -p.hand_vel.limit_length(4.0) * minf(p.speed, 2.5) * 1.9 * dt
+				if p.speed > 1.5 and _splash_t <= 0.0:
+					_splash_t = 0.45
+					Sfx.play("paddle", p.pos, -5.0)
+		velocity = velocity.limit_length(5.5 if deep > 0.6 else 22.0)
+	elif not on_ground:
+		_steer(dt)
+	if on_ground:
+		var f: float = exp(-Game.t("friction") * dt)
+		velocity.x *= f
+		velocity.z *= f
+		var now: float = Vector2(velocity.x, velocity.z).length()
+		if now > before and now > 0.001:   # a slope never speeds you up, only your hands do
+			velocity.x *= before / now
+			velocity.z *= before / now
+	velocity = velocity.limit_length(22.0)
+
+
+## In the air your path bends gently towards where you look. It never adds speed.
+func _steer(dt: float) -> void:
+	var look: Vector3 = -cam.global_basis.z
+	look.y = 0.0
+	var flat_v: Vector3 = Vector3(velocity.x, 0, velocity.z)
+	var speed: float = flat_v.length()
+	if look.length() < 0.3:
+		return
+	look = look.normalized()
+	var l: Paw = paws[0]
+	var r: Paw = paws[1]
+	var wide: bool = Vector2(l.pos.x - r.pos.x, l.pos.z - r.pos.z).length() > 0.85
+	if Game.level("glider") > 0 and l.grip and r.grip and wide and velocity.y < 0.5 and l.state == Paw.FREE and r.state == Paw.FREE and l.held == null and r.held == null and l.bag == null and r.bag == null:
+		gliding = true
+		velocity.y = move_toward(velocity.y, -1.5, 20.0 * dt)
+		flat_v = flat_v.move_toward(look * maxf(5.5, speed * 0.995), 6.0 * dt)
+	elif speed > 1.5 and flat_v.normalized().dot(look) > -0.2:
+		var ang: float = flat_v.signed_angle_to(look, Vector3.UP)
+		flat_v = flat_v.rotated(Vector3.UP, clampf(ang, -1.0, 1.0) * Game.t("air") * 1.6 * dt)
+	velocity.x = flat_v.x
+	velocity.z = flat_v.z
+
+
+func _magnet(dt: float) -> void:
+	var lv: int = Game.level("magnet")
+	_magnet_t -= dt
+	if lv == 0 or Game.is_full() or pouch.holder != null:
+		return
+	var reach: float = 2.2 if lv == 1 else 4.0
+	var to: Vector3 = pouch.global_position
+	for n: Node in get_tree().get_nodes_in_group("loose"):
+		var l: Loose = n
+		if l.in_hand or l.freeze or l.free_t < 3.0:
+			continue
+		var d: float = l.global_position.distance_to(to)
+		if d < 0.35:
+			if Game.pocket(l.id):
+				l.collect()
+				pouch.added()
+				Sfx.play("pocket", to, -3.0, 0.15)
+				return
+		elif d < reach:
+			l.linear_velocity = l.linear_velocity.lerp((to - l.global_position).normalized() * 5.5, 1.0 - exp(-7.0 * dt))
 
 
 func _recent(n: int) -> Vector3:
@@ -234,11 +336,14 @@ func _launch(v: Vector3) -> void:
 	if v.length() < 0.5 or (_travel.length() < 0.10 and _contact_t < 0.2):   # just planting a hand stops you
 		velocity = Vector3.ZERO
 		return
-	var spring: float = 1.15 if Game.level("spring") > 0 else 1.0
+	_powered = true
+	var spring: float = Game.spring()
+	if _grab_launch and Game.level("claws") > 0:
+		spring *= 1.25
 	velocity = v * Game.t("jump") * spring
 	# quick pushes while running add to the speed you already had
 	if _contact_t < 0.30 and v.length() > PUSH_MIN:
-		velocity += v.normalized() * maxf(0.0, _carry.dot(v.normalized())) * 0.35
+		velocity += v.normalized() * maxf(0.0, _carry.dot(v.normalized())) * Game.t("keep")
 	velocity = velocity.limit_length(Game.t("max_speed") * spring)
 	velocity.y = minf(velocity.y, 7.2 * spring)   # about 3 m straight up at most
 
@@ -259,9 +364,11 @@ func _slide(motion: Vector3, momentum: bool) -> Vector3:
 		left_over = hit.get_remainder().slide(n)
 		if momentum:
 			velocity = velocity.slide(n)
-			if n.y > 0.6:
+			if n.y > 0.5:
 				on_ground = true
-				if velocity.length() < 0.45:   # standing still: don't creep down slopes
+				# you only slide if your hands gave you speed; sitting down on a slope holds
+				if not _powered or velocity.length() < 0.45:
+					_powered = false
 					velocity = Vector3.ZERO
 					break
 	return body.global_position - from
@@ -351,7 +458,15 @@ func _unhandled_input(e: InputEvent) -> void:
 		match (e as InputEventKey).physical_keycode:
 			KEY_E: flat_use()
 			KEY_H: go_home()
+			KEY_Q: flat_tip()
 			KEY_ESCAPE: Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func flat_tip() -> void:
+	pouch.global_transform = Transform3D(Basis(Vector3.RIGHT, PI), cam.global_position - cam.global_basis.z * 1.1 + Vector3.DOWN * 0.1)
+	for i: int in Game.pouch.size():
+		pouch.spill(Vector3.DOWN)
+		await get_tree().create_timer(0.06).timeout
 
 
 func flat_mine() -> void:
@@ -382,19 +497,9 @@ func flat_use() -> void:
 		it.collect()
 
 
-# --- labels -------------------------------------------------------------
+# --- extras ---------------------------------------------------------------
 
-func _build_labels() -> void:
-	_wrist = MeshLib.text("", 0.022)
-	_wrist.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_wrist.position = Vector3(0, 0.10, 0.02)
-	_wrist.no_depth_test = true
-	paws[0].add_child(_wrist)
-	_toast = MeshLib.text("", 0.045, Color(1, 0.85, 0.4))
-	_toast.position = Vector3(0, -0.12, -0.9)
-	_toast.no_depth_test = true
-	_toast.visible = false
-	cam.add_child(_toast)
+func _build_fade() -> void:
 	_fade = MeshInstance3D.new()
 	var q: QuadMesh = QuadMesh.new()
 	q.size = Vector2(1, 1)
@@ -410,28 +515,46 @@ func _build_labels() -> void:
 	cam.add_child(_fade)
 
 
-func show_toast(s: String) -> void:
-	_toast.text = s
-	_toast.visible = true
-	_toast_t = 1.8
+## The leaf glider: a big leaf that opens between your hands.
+func _build_leaf() -> void:
+	var m: MeshLib = MeshLib.new()
+	var g: Color = MeshLib.matte(Color(0.42, 0.74, 0.32))
+	for i: int in 6:
+		for s: float in [-1.0, 1.0]:
+			var x0: float = i / 6.0
+			var x1: float = (i + 1) / 6.0
+			var w0: float = 0.42 * sin(PI * (0.12 + 0.84 * x0))
+			var w1: float = 0.42 * sin(PI * (0.12 + 0.84 * x1))
+			var y0: float = 0.16 * sin(PI * x0)
+			var y1: float = 0.16 * sin(PI * x1)
+			for up: float in [-1.0, 1.0]:
+				m.quad(Vector3(x0 - 0.5, y0, 0), Vector3(x1 - 0.5, y1, 0), Vector3(x1 - 0.5, y1 - 0.07, s * w1), Vector3(x0 - 0.5, y0 - 0.07, s * w0), Vector3(0, -9.0 * up, 0), g if up > 0.0 else g.darkened(0.2))
+	m.tube(Vector3(-0.5, 0.0, 0), Vector3(0, 0.16, 0), 0.014, 0.017, 5, MeshLib.matte(Color(0.72, 0.84, 0.46)))
+	m.tube(Vector3(0, 0.16, 0), Vector3(0.5, 0.0, 0), 0.017, 0.012, 5, MeshLib.matte(Color(0.72, 0.84, 0.46)))
+	_leaf = m.node()
+	_leaf.top_level = true
+	_leaf.visible = false
+	add_child(_leaf)
 
 
 func _refresh() -> void:
-	var s: String = "%d shinies\npouch %d / %d" % [Game.coins, Game.pouch.size(), Game.slots()]
-	_wrist.text = s
-	_wrist.modulate = Color(1, 0.75, 0.4) if Game.pouch.size() >= Game.slots() else Color(1, 0.96, 0.86)
-	var bright: bool = Game.level("lamp") > 0
-	lamp.light_energy = 2.0 if bright else 0.9
-	lamp.spot_range = 18.0 if bright else 11.0
+	var lv: int = Game.level("lamp")
+	lamp.light_energy = [1.0, 1.9, 3.0][lv]
+	lamp.spot_range = [12.0, 20.0, 32.0][lv]
+	lamp.spot_angle = [48.0, 54.0, 64.0][lv]
 	if _hud:
-		_hud.text = s.replace("\n", "   ") + "   " + str(Game.PICKS[Game.level("pick")]["name"]) + "\nPreview mode (no headset): WASD, Space climb, E pick up / press, click mine, H home"
+		_hud.text = "%d shinies   pouch %d/%d   %s\nPreview mode (no headset): WASD, Space climb, E pick up / press, click mine, Q tip pouch, H home" % [Game.coins, Game.pouch.size(), Game.slots(), Game.PICKS[Game.level("pick")]["name"]]
 
 
-func _process(dt: float) -> void:
-	if _toast_t > 0.0:
-		_toast_t -= dt
-		if _toast_t <= 0.0:
-			_toast.visible = false
-	_fade_a = maxf(0.0, _fade_a - dt * 2.0)
-	_fade.visible = _fade_a > 0.01
-	_fade_mat.albedo_color.a = clampf(_fade_a, 0.0, 1.0)
+func _late(dt: float) -> void:
+	_leaf.visible = gliding
+	if gliding:
+		var a: Vector3 = paws[0].pos
+		var b: Vector3 = paws[1].pos
+		var x: Vector3 = (b - a).normalized()
+		var z: Vector3 = x.cross(Vector3.UP).normalized()
+		_leaf.global_transform = Transform3D(Basis(x * a.distance_to(b) * 1.15, z.cross(x).normalized() * 1.2, z * 1.25), (a + b) * 0.5 + Vector3.UP * 0.10)
+	_wind -= dt
+	if _wind <= 0.0 and velocity.length() > 7.0 and not on_ground:
+		_wind = 0.8
+		Sfx.play("whoosh", head_pos() + velocity.normalized() * 0.8, -14.0)

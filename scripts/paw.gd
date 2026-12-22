@@ -33,6 +33,7 @@ var push: Vector3 = Vector3.ZERO     ## how far this paw wants to move the body
 var speed: float = 0.0               ## how fast you are moving this hand, m/s
 var hand_vel: Vector3 = Vector3.ZERO ## the hand's movement relative to your body
 var held: Loose = null
+var bag: Pouch = null            ## the mining pouch, when this hand holds it
 var pick_out: bool = false
 
 var touching: bool:
@@ -42,7 +43,7 @@ var grabbed: bool:
 
 var _last_local: Vector3 = Vector3.ZERO
 var _last_pos: Vector3 = Vector3.ZERO
-var _world_vel: Vector3 = Vector3.ZERO
+var world_vel: Vector3 = Vector3.ZERO
 var _sag: float = 0.0
 var _glide_t: float = 0.0
 var _since_grip: float = 9.0
@@ -141,7 +142,7 @@ func _rock(p: Vector3, extra: float) -> Dictionary:
 
 ## You can grip walls, roofs and ledges, but not the ground you stand on.
 func _can_grab() -> bool:
-	if held != null:
+	if held != null or bag != null:
 		return false
 	var r: Dictionary = _rock(pos, GRAB_REACH)
 	if r.is_empty():
@@ -196,8 +197,8 @@ func solve(dt: float) -> void:
 			state = FREE
 		return
 	normal = r[2]
-	if pick_out and normal.y < FLOOR_Y:
-		return   # the pickaxe hand never catches on walls, so you can swing freely
+	if (pick_out or bag != null) and normal.y < FLOOR_Y:
+		return   # the hand with the pickaxe or pouch never catches on walls, so you can swing freely
 	if state == GLIDE:
 		# still brushing along after a push: only catch again if you clearly push again
 		if _glide_t < 0.10 or hand_vel.dot(-normal) < 0.9:
@@ -237,11 +238,14 @@ func palm() -> Vector3:
 # --- things you hold ------------------------------------------------------
 
 func handle_items(dt: float) -> void:
-	_world_vel = _world_vel.lerp((pos - _last_pos) / dt, 0.4)
+	world_vel = world_vel.lerp((pos - _last_pos) / dt, 0.4)
 	_last_pos = pos
 	if held != null and not is_instance_valid(held):
 		held = null
-	if grip_edge and held == null and state != GRAB:
+	if bag != null and not grip:
+		bag.let_go()
+		bag = null
+	if grip_edge and held == null and bag == null and state != GRAB:
 		if other != null and other.pick_out and not pick_out and other.handle_dist(palm()) < 0.13:
 			_take_pick_from(other)
 		else:
@@ -253,30 +257,42 @@ func handle_items(dt: float) -> void:
 				_held_xf = hand_xf().affine_inverse() * it.global_transform
 				Sfx.play("click", pos, -6.0)
 				buzz(0.4, 0.04)
-	if trigger_edge:
+			elif not pick_out and player.pouch.can_grab(palm()) and speed < 2.5:
+				bag = player.pouch
+				bag.grab(self)
+	if trigger_edge and bag == null:
 		var it2: Loose = held if held != null else Loose.nearest(get_tree(), pos, 0.38)
 		if it2 != null and (it2 == held or not it2.in_hand):
 			_sign_t = -0.6
 			if Game.pocket(it2.id):
 				held = null
 				it2.collect()
+				player.pouch.added()
 				Sfx.play("pocket", pos)
 				buzz(0.5, 0.05)
 			else:
-				Sfx.play("no", pos)
+				player.pouch.bounce_full()
+				buzz(0.8, 0.12)
 	if held != null:
 		var goal: Vector3 = Vector3(0.05 if left else -0.05, -0.035, -0.012)
 		_held_xf.origin = _held_xf.origin.lerp(goal, 1.0 - exp(-25.0 * dt))
 		held.global_transform = hand_xf() * _held_xf
 		if not grip:
-			held.let_go(_world_vel.limit_length(14.0))
+			# letting go right over the pouch drops it in
+			if held.global_position.distance_to(player.pouch.mouth()) < 0.17 * player.pouch.size() and world_vel.length() < 2.5 and Game.pocket(held.id):
+				held.collect()
+				player.pouch.added()
+				Sfx.play("pocket", pos)
+			else:
+				held.let_go(world_vel.limit_length(14.0))
 			held = null
 
 
 func toggle_pick() -> void:
 	if Game.level("pick") == 0:
 		Sfx.play("no", pos)
-		Game.toast.emit("Buy a pickaxe first")
+		return
+	if bag != null:
 		return
 	pick_out = not pick_out
 	_pick_xf = Transform3D.IDENTITY
@@ -350,23 +366,23 @@ func _fingers(dt: float) -> void:
 	var t: float = fake.get("trigger", ctrl.get_float("trigger"))
 	var t_near: bool = ctrl.is_button_pressed("trigger_touch") or t > 0.05
 	var th_near: bool = fake.has("thumb") or ctrl.is_button_pressed("ax_touch") or ctrl.is_button_pressed("by_touch") or ctrl.is_button_pressed("primary_touch")
-	var want: Array[float] = [0.55 if th_near else 0.0, maxf(0.22 if t_near else 0.0, t), g, g, g]
+	var want: Array[float] = [0.55 if th_near else 0.0, maxf(0.22 if t_near else 0.0, t), g]
 	var thumb_up: bool = not th_near and g > 0.7 and t > 0.6
 	var ok_sign: bool = t > 0.7 and g < 0.2
 	if ok_sign:
-		want = [0.80, 0.62, 0.12, 0.05, 0.0]   # index meets thumb, the rest stay up
-	if pick_out or held != null:
+		want = [0.80, 0.62, 0.0]   # pointer meets thumb, the other stays up
+	if pick_out or held != null or bag != null:
 		var k: float = 0.86 if pick_out else 0.52
-		want = [0.6, maxf(k, t * 0.95), k, k, k]
+		want = [0.6, maxf(k, t * 0.95), k]
 	elif state == GRAB:
-		want = [0.25, 0.5, 0.5, 0.5, 0.5]
+		want = [0.25, 0.5, 0.5]
 	elif state == TOUCH:
-		want = [0.0, 0.04, 0.04, 0.04, 0.04]
+		want = [0.0, 0.04, 0.04]
 	_hand.pose(want, dt)
 
 	# hold a sign for a moment and the hand says it
 	var now: String = ""
-	if state == FREE and held == null and not pick_out:
+	if state == FREE and held == null and bag == null and not pick_out:
 		if thumb_up and (global_basis * HandModel.SIDE).y > 0.55:
 			now = "Done!"
 		elif ok_sign:
@@ -390,13 +406,20 @@ func _rebuild_pick() -> void:
 		_pick.queue_free()
 	var m: MeshLib = MeshLib.new()
 	var wood: Color = MeshLib.matte(Color(0.62, 0.42, 0.24))
-	var heads: Array[Color] = [MeshLib.matte(Color.GRAY), MeshLib.matte(Color(0.62, 0.60, 0.58)), MeshLib.matte(Color(0.72, 0.80, 0.88)), MeshLib.glow(Color(0.55, 0.95, 0.95), 0.6)]
+	var heads: Array[Color] = [MeshLib.matte(Color.GRAY), MeshLib.matte(Color(0.60, 0.56, 0.54)), MeshLib.matte(Color(0.68, 0.76, 0.86)), MeshLib.glow(Color(0.50, 0.95, 0.95), 0.4), MeshLib.glow(Color(1.0, 0.52, 0.88), 0.6)]
 	var c: Color = heads[_pick_level]
-	m.tube(Vector3(0, 0, 0.12), Vector3(0, 0, -0.52), 0.016, 0.019, 6, wood)
-	m.box(Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.46)), Vector3(0.05, 0.10, 0.07), c.darkened(0.15))
+	m.tube(Vector3(0, 0, 0.12), Vector3(0, 0, -0.52), 0.016, 0.019, 7, wood)
+	for i: int in 4:   # leather grip
+		m.tube(Vector3(0, 0, 0.10 - 0.035 * i), Vector3(0, 0, 0.078 - 0.035 * i), 0.0205, 0.0205, 7, MeshLib.matte(Color(0.36, 0.22, 0.17)))
+	m.gloss([0.0, 0.1, 1.0, 1.0, 1.0][_pick_level])
+	m.box(Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.46)), Vector3(0.055, 0.11, 0.075), c.darkened(0.2))
 	for s: float in [-1.0, 1.0]:
-		m.tube(Vector3(0, 0.04 * s, -0.47), Vector3(0, 0.17 * s, -0.475), 0.032, 0.024, 6, c)
-		m.tube(Vector3(0, 0.17 * s, -0.475), Vector3(0, 0.28 * s, -0.45), 0.024, 0.003, 6, c)
+		m.tube(Vector3(0, 0.04 * s, -0.47), Vector3(0, 0.17 * s, -0.475), 0.034, 0.025, 6, c)
+		m.tube(Vector3(0, 0.17 * s, -0.475), Vector3(0, 0.29 * s, -0.445), 0.025, 0.003, 6, c.lightened(0.08))
+	if _pick_level >= 3:
+		for s: float in [-1.0, 1.0]:
+			m.crystal(Vector3(0.02 * s, 0, -0.50), Vector3(0.3 * s, 0, -1), 0.11, 0.022, c.lightened(0.2))
+	m.ink(0.0035)
 	_pick = m.node()
 	add_child(_pick)
 	_pick.visible = false

@@ -6,12 +6,17 @@ static var _mat: ShaderMaterial
 var _v: PackedVector3Array = PackedVector3Array()
 var _n: PackedVector3Array = PackedVector3Array()
 var _c: PackedColorArray = PackedColorArray()
+var _uv: PackedVector2Array = PackedVector2Array()
+var _part: PackedInt32Array = PackedInt32Array()
+var _part_id: int = 0
+var shine: float = 0.0   ## 0 matte, 1 polished metal or crystal; applies to shapes added after you set it
 
 
 static func material() -> ShaderMaterial:
 	if _mat == null:
 		_mat = ShaderMaterial.new()
 		_mat.shader = load("res://scripts/prop.gdshader")
+		_mat.set_shader_parameter("paint", load("res://cave/paint.res"))
 	return _mat
 
 
@@ -37,6 +42,8 @@ func tri(a: Vector3, b: Vector3, c: Vector3, inside: Vector3, col: Color) -> voi
 		_v.append(p)
 		_n.append(n)
 		_c.append(col)
+		_uv.append(Vector2(shine, 0))
+		_part.append(_part_id)
 
 
 func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, inside: Vector3, col: Color) -> void:
@@ -45,6 +52,7 @@ func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, inside: Vector3, col: 
 
 
 func box(xf: Transform3D, size: Vector3, col: Color) -> MeshLib:
+	_part_id += 1
 	var h: Vector3 = size * 0.5
 	var o: Vector3 = xf.origin
 	for ax: int in 3:
@@ -64,6 +72,7 @@ func box(xf: Transform3D, size: Vector3, col: Color) -> MeshLib:
 
 ## Tapered tube from a to b. r1 = 0 makes a cone.
 func tube(a: Vector3, b: Vector3, r0: float, r1: float, sides: int, col: Color) -> MeshLib:
+	_part_id += 1
 	var ax: Vector3 = (b - a).normalized()
 	var u: Vector3 = ax.cross(Vector3.UP if absf(ax.y) < 0.9 else Vector3.RIGHT).normalized()
 	var w: Vector3 = ax.cross(u)
@@ -81,6 +90,7 @@ func tube(a: Vector3, b: Vector3, r0: float, r1: float, sides: int, col: Color) 
 
 ## Lumpy ball, squashed by the transform's basis.
 func blob(xf: Transform3D, jitter: float, sd: int, col: Color, detail: int = 1) -> MeshLib:
+	_part_id += 1
 	var g: float = (1.0 + sqrt(5.0)) / 2.0
 	var vs: Array[Vector3] = [Vector3(-1, g, 0), Vector3(1, g, 0), Vector3(-1, -g, 0), Vector3(1, -g, 0), Vector3(0, -1, g), Vector3(0, 1, g),
 		Vector3(0, -1, -g), Vector3(0, 1, -g), Vector3(g, 0, -1), Vector3(g, 0, 1), Vector3(-g, 0, -1), Vector3(-g, 0, 1)]
@@ -118,12 +128,36 @@ func crystal(base: Vector3, dir: Vector3, h: float, r: float, col: Color) -> Mes
 	return self
 
 
+func gloss(v: float) -> MeshLib:
+	shine = v
+	return self
+
+
+## Adds a thin ink outline: a slightly bigger inside-out copy of each shape.
+func ink(width: float, col: Color = Color(0.13, 0.08, 0.12, 0.0)) -> MeshLib:
+	var smooth: Dictionary = {}
+	var count: int = _v.size()
+	for i: int in count:
+		var k: Vector4i = Vector4i(roundi(_v[i].x * 2000.0), roundi(_v[i].y * 2000.0), roundi(_v[i].z * 2000.0), _part[i])
+		smooth[k] = (smooth.get(k, Vector3.ZERO) as Vector3) + _n[i]
+	for i: int in range(0, count, 3):
+		for j: int in [i, i + 2, i + 1]:
+			var k: Vector4i = Vector4i(roundi(_v[j].x * 2000.0), roundi(_v[j].y * 2000.0), roundi(_v[j].z * 2000.0), _part[j])
+			_v.append(_v[j] + (smooth[k] as Vector3).normalized() * width)
+			_n.append(-_n[j])
+			_c.append(col)
+			_uv.append(Vector2(-1, 0))
+			_part.append(-1)
+	return self
+
+
 func mesh() -> ArrayMesh:
 	var arr: Array = []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = _v
 	arr[Mesh.ARRAY_NORMAL] = _n
 	arr[Mesh.ARRAY_COLOR] = _c
+	arr[Mesh.ARRAY_TEX_UV] = _uv
 	var m: ArrayMesh = ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	m.surface_set_material(0, material())
@@ -157,3 +191,36 @@ static func text(s: String, size: float, col: Color = Color(1, 0.96, 0.86)) -> L
 	l.modulate = col
 	l.shaded = false
 	return l
+
+
+static var _bit_mats: Dictionary = {}
+
+
+## A quick burst of little chunks.
+static func burst(parent: Node, at: Vector3, dir: Vector3, n: int, col: Color, size: float, speed: float, fall: float = 8.0, life: float = 0.7) -> void:
+	var p: CPUParticles3D = CPUParticles3D.new()
+	var bm: BoxMesh = BoxMesh.new()
+	bm.size = Vector3(1.0, 0.8, 0.7) * size
+	if not _bit_mats.has(col):
+		var mt: StandardMaterial3D = StandardMaterial3D.new()
+		mt.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mt.albedo_color = col
+		_bit_mats[col] = mt
+	bm.material = _bit_mats[col]
+	p.mesh = bm
+	p.amount = n
+	p.one_shot = true
+	p.explosiveness = 1.0
+	p.lifetime = life
+	p.direction = dir
+	p.spread = 50.0
+	p.initial_velocity_min = speed * 0.35
+	p.initial_velocity_max = speed
+	p.angular_velocity_max = 500.0
+	p.particle_flag_rotate_y = true
+	p.scale_amount_min = 0.5
+	p.gravity = Vector3(0, -fall, 0)
+	parent.add_child(p)
+	p.global_position = at
+	p.emitting = true
+	parent.get_tree().create_timer(life + 0.4).timeout.connect(p.queue_free)

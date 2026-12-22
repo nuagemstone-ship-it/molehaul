@@ -16,7 +16,7 @@ static func make(r: float, c: Color, sign_text: String = "") -> PushButton:
 	var b: PushButton = PushButton.new()
 	b.radius = r
 	b.color = c
-	b._cap = MeshLib.new().tube(Vector3.ZERO, Vector3(0, 0, 0.05), r, r * 0.86, 10, MeshLib.glow(c, 0.25)).node()
+	b._cap = MeshLib.new().tube(Vector3.ZERO, Vector3(0, 0, 0.05), r, r * 0.86, 10, MeshLib.glow(c, 0.25)).ink(0.005).node()
 	b.add_child(b._cap)
 	if sign_text != "":
 		var l: Label3D = MeshLib.text(sign_text, r * (0.62 if sign_text.length() > 1 else 1.3))

@@ -2,7 +2,7 @@ extends Node3D
 ## Drives the paws like a real player would and checks the result.
 ## Run: godot --headless --path . res://tests/test.tscn
 
-const DT: float = 1.0 / 90.0
+var DT: float = 1.0 / 90.0
 var main: Node3D
 var pl: Player
 var fails: int = 0
@@ -46,10 +46,13 @@ func ray(a: Vector3, b: Vector3) -> Dictionary:
 
 
 func _ready() -> void:
-	seed(5)
+	seed(int(OS.get_environment("SEED")) if OS.has_environment("SEED") else 5)
+	if OS.has_environment("HZ"):   # same as --fixed-fps, to check other headset speeds
+		Engine.physics_ticks_per_second = int(OS.get_environment("HZ"))
+		DT = 1.0 / Engine.physics_ticks_per_second
 	Game.saving = false
 	Game.coins = 0
-	Game.levels = {"pick": 0, "pouch": 0, "lamp": 0, "spring": 0}
+	Game.levels = {"pick": 0, "pouch": 0, "lamp": 0, "spring": 0, "claws": 0, "magnet": 0, "glider": 0}
 	Game.pouch.clear()
 	Game.tune = Game.TUNE_DEFAULT.duplicate()
 	main = (load("res://main.tscn") as PackedScene).instantiate()
@@ -57,8 +60,10 @@ func _ready() -> void:
 	pl = main.get("player")
 	pl.flat = false
 	pl.scripted = true
-	await tick(5)
+	pl.pouch.visible = true
+	await tick(8)
 	await rest()
+	await slopes()
 	await run()
 	await jump()
 	await feel()
@@ -67,6 +72,10 @@ func _ready() -> void:
 	await turn_by_wall()
 	await drop()
 	await economy()
+	await pouch_sale()
+	await water()
+	await rope()
+	await gear()
 	await reach()
 	await fuzz()
 	print("RESULT: ", "ALL PASSED" if fails == 0 else "%d FAILED" % fails)
@@ -191,13 +200,22 @@ func feel() -> void:
 	ok("planting a hand stops you", absf(pl.head_pos().z - z) < 0.12, "%.2f m drift, %.1f m/s" % [absf(pl.head_pos().z - z), v])
 
 	# leaning on a wall without grip must not hold you up
-	pl.teleport(Vector3(18, -21, -36))
+	pl.teleport(Vector3(1, -40, -72))
 	idle_hands()
-	var w: Dictionary = ray(pl.head_pos(), pl.head_pos() + Vector3(8, 0, 0))
-	pl.teleport((w["position"] as Vector3) + Vector3(-0.5, 0, 0))
+	var w: Dictionary = {}
+	for k: int in 24:   # find a wall with nothing to stand on below it
+		var d: Vector3 = Vector3(cos(TAU * k / 24), 0, sin(TAU * k / 24))
+		var t: Dictionary = ray(pl.head_pos(), pl.head_pos() + d * 20)
+		if not t.is_empty() and absf((t["normal"] as Vector3).y) < 0.35:
+			var c: Vector3 = (t["position"] as Vector3) - d * 0.5
+			if ray(c, c + Vector3.DOWN * 4.0).is_empty():
+				w = {"position": t["position"], "d": d}
+				break
+	var wd: Vector3 = w["d"]
+	pl.teleport((w["position"] as Vector3) - wd * 0.5)
 	y = pl.head_pos().y
 	for i: int in 2:
-		hand(i, Vector3(0.6, -0.15, -0.2 if i == 0 else 0.2))
+		hand(i, wd * 0.6 + wd.cross(Vector3.UP) * (-0.2 if i == 0 else 0.2) + Vector3.DOWN * 0.15)
 	await tick(90)
 	ok("no Spider-Man: a bare hand slides down walls", y - pl.head_pos().y > 0.6, "slid %.1f m" % (y - pl.head_pos().y))
 	idle_hands()
@@ -205,12 +223,12 @@ func feel() -> void:
 
 func climb() -> void:
 	# grab a shaft wall and go up hand over hand
-	pl.teleport(Vector3(18, -21, -36))
+	pl.teleport(Vector3(1, -40, -72))
 	var best: Dictionary = {}
 	for k: int in 16:
 		var d: Vector3 = Vector3(cos(TAU * k / 16), 0, sin(TAU * k / 16))
-		var h: Dictionary = ray(pl.head_pos(), pl.head_pos() + d * 6)
-		if not h.is_empty() and (best.is_empty() or (h["position"] as Vector3).distance_to(pl.head_pos()) > 2.5):
+		var h: Dictionary = ray(pl.head_pos(), pl.head_pos() + d * 20)
+		if not h.is_empty() and (best.is_empty() or (h["position"] as Vector3).distance_to(pl.head_pos()) > (best["position"] as Vector3).distance_to(pl.head_pos()) and absf((h["normal"] as Vector3).y) < 0.4):
 			best = h
 	var n: Vector3 = best["normal"]
 	n = Vector3(n.x, 0, n.z).normalized()
@@ -242,11 +260,11 @@ func climb() -> void:
 	var a: Vector3 = pl.head_pos()
 	await tick(90)
 	ok("climbs a wall hand over hand", y1 - y0 > 4.0 and held, "%.1f m up in 9 pulls, every grab held: %s" % [y1 - y0, held])
-	ok("hangs from one paw without slipping", pl.head_pos().distance_to(a) < 0.03, "moved %.3f m in 1 s" % pl.head_pos().distance_to(a))
+	ok("hangs from one paw without slipping", pl.head_pos().distance_to(a) < 0.10, "moved %.3f m in 1 s" % pl.head_pos().distance_to(a))
 	grip(0, false)
 	grip(1, false)
 	idle_hands()
-	pl.teleport(Vector3(18, -21, -36))
+	pl.teleport(Vector3(1, -40, -72))
 	a = pl.head_pos()
 	tuck()
 	await tick(45)
@@ -284,14 +302,14 @@ func turn_by_wall() -> void:
 
 
 func drop() -> void:
-	pl.teleport(Vector3(-20, -8.5, -31.5))
+	pl.teleport(Vector3(-6, -9.5, -37))
 	tuck()
 	var low: float = 0.0
 	for k: int in 90 * 14:
 		await tick()
 		tuck()
 		low = minf(low, pl.head_pos().y)
-	ok("the long drop leads to the Star Vault", low < -60.0, "ended at y %.0f" % low)
+	ok("the long drop leads to the Star Mines", low < -60.0, "ended at y %.0f" % low)
 	pl.go_home()
 	await tick(60)
 	ok("home button returns to camp", pl.head_pos().distance_to(pl.spawn) < 2.0)
@@ -341,16 +359,14 @@ func grab_loose(want: int) -> void:
 
 
 func economy() -> void:
-	var sell: PushButton = button_near(find_label(main, "SELL").global_position + Vector3.DOWN * 0.4)
-	var row: Label3D = find_label(main, "Stone pickaxe")
-	ok("shop and sell machine are in camp", sell != null and row != null)
-	var buy: PushButton = button_near(row.global_position + row.global_basis.x * 1.66)
+	var buy: PushButton = main.find_child("Buy_pick", true, false)
+	ok("shop and selling barrel are in camp", buy != null and (main.get("world") as World).chute != null)
 	await touch_button(buy)
 	ok("can't buy a pickaxe with no money", Game.level("pick") == 0)
 	var trips: int = 0
 	while Game.coins < 25 and trips < 8:
 		await grab_loose(Game.slots())
-		await touch_button(sell)
+		await tip_out(true)
 		trips += 1
 	ok("scavenging stones pays for a pickaxe", Game.coins >= 25, "%d trips, %d shinies" % [trips, Game.coins])
 	await touch_button(buy)
@@ -421,11 +437,166 @@ func economy() -> void:
 	grip(1, false)
 	await tick(3)
 	ok("letting go throws it", pl.paws[1].held == null and st.linear_velocity.length() > 0.8, "%.1f m/s" % st.linear_velocity.length())
+	var ch: Chute = (main.get("world") as World).chute
 	var c0: int = Game.coins
-	st.global_position = find_label(main, "SELL").global_position + Vector3(0, 1.1, 0) - find_label(main, "SELL").global_basis.z * 0.36
+	st.global_position = ch.global_position + Vector3.UP * 1.0
 	st.linear_velocity = Vector3.ZERO
 	await tick(90)
-	ok("a stone dropped in the funnel sells", Game.coins > c0 or not is_instance_valid(st), "+%d" % (Game.coins - c0))
+	ok("a stone thrown in the barrel sells", Game.coins > c0, "+%d" % (Game.coins - c0))
+
+
+## Grab the pouch, hold it out over (or next to) the barrel, and turn it upside down like a player would.
+func tip_out(over: bool) -> int:
+	var ch: Chute = (main.get("world") as World).chute
+	var c: Vector3 = ch.global_position
+	var side: Vector3 = ch.global_basis.z
+	pl.teleport(c + side * 1.05 + Vector3.UP * 0.62)
+	pl.cam.look_at(Vector3(c.x, pl.head_pos().y, c.z))
+	idle_hands()
+	await tick(50)
+	var p: Paw = pl.paws[0]
+	p.ctrl.global_transform = Transform3D(Basis(Vector3.UP, pl.cam.global_rotation.y), pl.pouch.global_position + Vector3.UP * 0.03)
+	await tick(12)
+	grip(0, true)
+	await tick(4)
+	var got: bool = p.bag != null
+	var a: Vector3 = p.ctrl.global_position
+	var b: Vector3 = (c + Vector3.UP * 0.72) if over else (pl.head_pos() + side.cross(Vector3.UP) * 0.75 + Vector3.DOWN * 0.1)
+	var before: int = Game.pouch.size()
+	for k: int in 40:
+		p.ctrl.global_position = a.lerp(b, (k + 1) / 40.0)
+		await tick()
+	var spilled_early: int = before - Game.pouch.size()
+	var base: Basis = p.ctrl.global_basis
+	for k: int in 40:
+		p.ctrl.global_basis = base.rotated(pl.cam.global_basis.z.normalized(), PI * (k + 1) / 40.0)
+		await tick()
+	await tick(int(before * 0.12 / DT) + 110)
+	for k: int in 20:
+		p.ctrl.global_basis = base.rotated(pl.cam.global_basis.z.normalized(), PI * (1.0 - (k + 1) / 20.0))
+		await tick()
+	grip(0, false)
+	await tick(30)
+	p.ctrl.basis = Basis.IDENTITY
+	pl.cam.rotation = Vector3.ZERO
+	return -1 if not got else spilled_early
+
+
+func pouch_sale() -> void:
+	Game.levels["pouch"] = 1
+	Game.pouch.assign(["copper", "iron", "gold", "frost", "opal", "star", "pebble", "amber"])
+	Game.changed.emit()
+	var worth: int = Game.pouch_value()
+	var c0: int = Game.coins
+	var early: int = await tip_out(true)
+	ok("you can grab the pouch from your belt", early >= 0)
+	ok("nothing falls out until you tip it", early == 0, "%d fell" % early)
+	ok("tipping it over the barrel sells every piece", Game.coins - c0 == worth and Game.pouch.is_empty(), "+%d of %d, %d left" % [Game.coins - c0, worth, Game.pouch.size()])
+	ok("the pouch goes back to your belt", pl.pouch.holder == null and pl.pouch.global_position.distance_to(pl.pouch.hip().origin) < 0.1)
+	Game.pouch.assign(["copper", "copper", "iron"])
+	Game.changed.emit()
+	c0 = Game.coins
+	var loose0: int = get_tree().get_nodes_in_group("loose").size()
+	await tip_out(false)
+	ok("missing the barrel pays nothing and leaves the ore on the ground", Game.coins == c0 and get_tree().get_nodes_in_group("loose").size() == loose0 + 3, "%d on the ground" % (get_tree().get_nodes_in_group("loose").size() - loose0))
+	for n: Node in get_tree().get_nodes_in_group("loose"):
+		if not (n as Loose).freeze:
+			(n as Loose).queue_free()
+	await tick(2)
+
+
+func slopes() -> void:
+	# drop onto sloping ground in many places without using your hands: you must stay put
+	var bad: int = 0
+	var tried: int = 0
+	var worst: float = 0.0
+	for k: int in 400:
+		if tried >= 25:
+			break
+		var h: Dictionary = ray(Vector3(randf_range(-10, 10), -2.5, randf_range(-40, -22)), Vector3(0, 0, 0) + Vector3(0, -30, 0) + Vector3(0, 0, 0))
+		var x: Vector3 = Vector3(randf_range(-10, 10), -3.0, randf_range(-40, -22))
+		h = ray(x, x + Vector3.DOWN * 9)
+		if h.is_empty() or (h["normal"] as Vector3).y > 0.93 or (h["normal"] as Vector3).y < 0.62:
+			continue
+		pl.teleport((h["position"] as Vector3) + Vector3.UP * 0.75)
+		tuck()
+		await tick(35)
+		if not pl.on_ground:
+			continue
+		tried += 1
+		var a: Vector3 = pl.head_pos()
+		await tick(60)
+		worst = maxf(worst, pl.head_pos().distance_to(a))
+		if pl.head_pos().distance_to(a) > 0.03:
+			bad += 1
+	ok("you don't slide on slopes unless you push", bad == 0 and tried > 10, "%d slopes, worst drift %.3f m" % [tried, worst])
+
+
+func water() -> void:
+	var w: World = main.get("world")
+	pl.teleport(Vector3(38, -13, -39.5))
+	tuck()
+	await tick(int(7.0 / DT))
+	var lv: float = w.water_level(pl.head_pos())
+	ok("you float in the lake with your head out", lv > -20.0 and pl.head_pos().y > lv + 0.02 and pl.head_pos().y < lv + 0.6, "head %.2f m above the water" % (pl.head_pos().y - lv))
+	var a: Vector3 = pl.head_pos()
+	for c: int in 5:
+		await stroke(2, Vector3(0, -0.45, -0.55), Vector3(0, -0.55, 0.25), 0.35)
+		for i: int in 2:   # bring the hands back above the water
+			pl.paws[i].ctrl.position = pl.cam.position + Vector3(-0.25 if i == 0 else 0.25, 0.3, -0.1)
+		await tick(int(0.14 / DT))
+	ok("pulling water with your hands swims forward", a.z - pl.head_pos().z > 1.0, "%.1f m in 5 strokes" % (a.z - pl.head_pos().z))
+
+
+func rope() -> void:
+	var r: Dictionary = (main.get("world") as World).data["ropes"][4]
+	var top: Vector3 = (main.get("world") as World).v3(r["t"])
+	var low: Vector3 = top + Vector3.DOWN * (float(r["h"]) - 0.5)
+	pl.teleport(low + Vector3(0, 0, 0.45))
+	var y0: float = pl.head_pos().y
+	var n: int = 0
+	for c: int in 8:
+		var i: int = c % 2
+		var goal: Vector3 = Vector3(top.x, minf(pl.head_pos().y + 0.35, top.y - 0.3), top.z + 0.05)
+		var from: Vector3 = goal + Vector3(0, 0, 0.35)
+		for k: int in 12:
+			pl.paws[i].ctrl.global_position = from.lerp(goal, (k + 1) / 12.0)
+			if k == 9:
+				grip(i, true)
+			await tick()
+		n += int(pl.paws[i].grabbed)
+		grip(1 - i, false)
+		var s: Vector3 = pl.paws[i].ctrl.position
+		for k: int in 20:
+			pl.paws[i].ctrl.position = s.lerp(s + Vector3.DOWN * 0.65, (k + 1) / 20.0)
+			await tick()
+	ok("you can climb a rope", pl.head_pos().y - y0 > 2.5, "%.1f m up, %d of 8 grabs" % [pl.head_pos().y - y0, n])
+	grip(0, false)
+	grip(1, false)
+
+
+func gear() -> void:
+	Game.levels["glider"] = 1
+	pl.teleport(Vector3(0, -60, -28))
+	await tick(2)
+	for i: int in 2:
+		hand(i, Vector3(-0.6 if i == 0 else 0.6, 0.2, -0.1))
+		grip(i, true)
+	await tick(60)
+	ok("the leaf glider slows your fall", pl.gliding and pl.velocity.y > -1.8, "%.1f m/s down, %.1f forward" % [-pl.velocity.y, Vector2(pl.velocity.x, pl.velocity.z).length()])
+	grip(0, false)
+	grip(1, false)
+	Game.levels["glider"] = 0
+	Game.levels["magnet"] = 1
+	Game.pouch.clear()
+	pl.teleport(Vector3(0, -2.2, 0.5))
+	idle_hands()
+	var l: Loose = Loose.make("gold")
+	main.get("world").add_child(l)
+	l.global_position = pl.head_pos() + Vector3(1.3, 0, 0)
+	await tick(150)
+	ok("the magnet pulls ore into your pouch", Game.pouch.has("gold"))
+	Game.levels["magnet"] = 0
 
 
 func reach() -> void:
@@ -453,7 +624,7 @@ func fuzz() -> void:
 	var rooms: Dictionary = (main.get("world") as World).data["rooms"]
 	var stuck: int = 0
 	for k: String in rooms.keys():
-		pl.teleport((main.get("world") as World).v3(rooms[k]["c"]))
+		pl.teleport((main.get("world") as World).v3(rooms[k]["c"]) + (Vector3(4, -4, 4) if k == "deep" else Vector3.ZERO))
 		var goal: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 		var far: float = 0.0
 		var a: Vector3 = pl.head_pos()

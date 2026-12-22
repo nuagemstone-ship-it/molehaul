@@ -1,174 +1,268 @@
-"""Builds the cave. Edit ROOMS / TUNNELS / LEDGES, then run:
+"""Builds the whole cave world. Edit the lists below, then run:
      python tools/cavegen.py
      godot --headless --path <project> --script res://tools/bake.gd
 Needs: numpy, scipy"""
 import numpy as np, json, sys, os
-from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.ndimage import gaussian_filter, map_coordinates, label
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = f"{ROOT}/tools/raw"
-rng = np.random.default_rng(11)
-V = 0.62
-LO = np.array([-40., -76., -70.]); HI = np.array([36., 14., 14.])
+rng = np.random.default_rng(23)
+V = 0.56
+LO = np.array([-56., -84., -92.]); HI = np.array([70., 17., 19.])
 N = np.ceil((HI-LO)/V).astype(int)
-# name, centre, radii, floor height, rock colour, floor colour
+# name, centre, radii, floor, four rock colours (light, mid, dark, grey), ground colour, second ground colour
 ROOMS = [
- ("camp",   (0,0,0),        (10.5,7,10.5),  -3.0, (.66,.42,.28), (.80,.60,.36)),
- ("pebble", (0,-4,-25),     (12,6,10),    -7.0, (.62,.46,.27), (.40,.52,.24)),
- ("nook",   (-17,-4,-30),   (7,5,6.5),    -7.2, (.58,.45,.30), (.42,.50,.26)),
- ("amber",  (18,-28,-46),   (13,8,12),    -33., (.68,.34,.20), (.74,.47,.24)),
- ("grotto", (-10,-36,-53),  (15,9,12.5),  -42., (.20,.40,.48), (.24,.50,.46)),
- ("star",   (-12,-64,-20),  (15,10,14),   -71., (.38,.24,.50), (.50,.33,.56)),
+ ("camp",   (0,0,0),       (13,8,13),   -3.0, [(.80,.47,.25),(.62,.34,.20),(.42,.20,.16),(.52,.44,.42)], (.78,.56,.32),(.62,.40,.24)),
+ ("hollow", (0,-4,-31),    (13,8,12),   -8.0, [(.74,.50,.26),(.56,.38,.22),(.38,.22,.15),(.48,.44,.38)], (.42,.54,.22),(.56,.42,.24)),
+ ("lake",   (36,-11,-44),  (20,12,17),  -21., [(.50,.62,.62),(.34,.50,.54),(.22,.32,.42),(.62,.58,.50)], (.76,.70,.48),(.40,.56,.42)),
+ ("grotto", (-33,-16,-46), (17,11,15),  -25., [(.30,.50,.52),(.22,.38,.46),(.16,.24,.38),(.36,.42,.44)], (.22,.52,.38),(.18,.38,.36)),
+ ("crystal",(1,-37,-72),   (16,17,15),  -51., [(.58,.46,.72),(.42,.34,.62),(.27,.22,.46),(.48,.46,.58)], (.52,.44,.66),(.36,.36,.56)),
+ ("deep",   (0,-68,-32),   (21,12,17),  -77., [(.62,.30,.34),(.44,.22,.34),(.26,.16,.32),(.40,.36,.46)], (.48,.34,.44),(.60,.42,.30)),
+ ("falls",  (61,-12.5,-44),(5.5,4.5,5.5),-15.6,[(.46,.66,.66),(.32,.50,.56),(.22,.34,.44),(.60,.58,.52)], (.74,.70,.50),(.40,.56,.42)),   # secret: behind the waterfall
+ ("loft",   (-15,8.5,6),   (5,3.5,5),    6.2, [(.84,.52,.28),(.66,.38,.22),(.44,.22,.17),(.54,.46,.42)], (.80,.58,.34),(.64,.42,.26)),   # secret: above camp
+ ("vault",  (25,-60,-26),  (5.5,4.5,5.5),-63.5,[(.70,.52,.30),(.52,.34,.36),(.32,.20,.34),(.46,.40,.46)], (.66,.48,.34),(.48,.34,.40)),  # secret: up a wall in the deep
 ]
-# start, end, radius, room whose colours it uses
-TUNNELS = [
- ((0,-1.0,-6),(0,-4.8,-17),1.9,"camp"),
- ((-9,-5,-27),(-14,-5,-29),1.8,"pebble"),
- ((9,-4.5,-28),(18,-5,-33),2.1,"pebble"),
- ((18,-4,-33),(18,-27,-37),3.0,"amber"),
- ((8,-30,-48),(1,-37,-51),2.2,"amber"),
- ((-20,-38,-46),(-27,-41,-36),2.2,"grotto"),
- ((-27,-40,-36),(-25,-61,-31),3.0,"star"),
- ((-25,-61,-31),(-18,-65,-26),2.6,"star"),
- ((-20,-5,-31.5),(-20,-63,-30),2.5,"star"),       # the long drop
- ((0,2,1.5),(0,16,1.5),2.0,"camp"),             # skylight
+TUNNELS = [   # start, end, radius, colours of
+ ((0,-1.0,-10),(0,-5.2,-21),2.2,"camp"),
+ ((10,-5.5,-34),(20,-10,-40),2.4,"hollow"),
+ ((-10,-5.5,-33),(-21,-14,-41),2.3,"grotto"),
+ ((31,-12.6,-58),(12,-31,-68),2.3,"lake"),
+ ((-30,-22,-58),(-11,-33,-69),2.3,"grotto"),
+ ((4,-48,-62),(3,-63,-44),2.7,"crystal"),
+ ((-6,-6,-37),(-6,-62,-37),2.4,"deep"),          # the long drop
+ ((50,-13,-44),(60,-13,-44),1.7,"falls"),
+ ((-9,2.0,7),(-14,7.6,6),1.5,"loft"),
+ ((18,-66,-29),(24,-61,-27),1.4,"vault"),
+ ((0,4,2.5),(0,20,2.5),2.4,"camp"),              # skylights
+ ((38,-3,-42),(38,20,-42),3.0,"lake"),
+ ((13,-6,-24),(16,-3,-14),1.5,"hollow"),((16,-3,-14),(9,0.5,-4),1.5,"camp"),   # winding back way to camp
 ]
-# rock shelves: centre, half size
-LEDGES = [((16.2,-9.5,-34),(1.5,.5,1.6)),((19.9,-14,-35),(1.5,.5,1.6)),((16.4,-18.5,-36),(1.6,.5,1.6)),((20,-23,-36.5),(1.4,.5,1.6)),
- ((-28.6,-45,-34.8),(1.5,.5,1.6)),((-24.6,-50,-33.5),(1.4,.5,1.6)),((-27.4,-55,-32.5),(1.5,.5,1.6)),
- ((22,-30.5,-50),(2.2,2.5,2.0)),((13,-31.6,-42),(1.6,1.4,1.6)),
- ((-14,-40,-56),(2.2,2.0,2.2)),((-5,-41,-49),(1.7,1.2,1.7)),((-18,-39.5,-50),(1.7,2.6,1.7)),
- ((-6,-68.5,-15),(2.4,2.5,2.4)),((-19,-69.5,-14),(2.0,1.6,2.0)),((-12,-70,-20),(1.8,1.2,1.8)),
- ((6,-6.3,-27),(1.5,.8,1.4)),((-5,-6.2,-30),(1.7,.9,1.5))]
-ax = [LO[i]+np.arange(N[i])*V for i in range(3)]
-X,Y,Z = [a.astype(np.float32) for a in np.meshgrid(*ax, indexing="ij")]
+POOLS = [  # name, centre, radii, water level, area
+ ("camp",(8.6,-3.0,7.0),(3.0,1.6,2.8),-3.32),("grotto",(-40,-25,-49),(6.5,3,6),-25.5),("deep",(10,-77,-26),(6.5,3.6,5.5),-77.5),("hollow",(7.5,-8,-24.5),(3.2,1.6,2.6),-8.35)]
+LAKE = ("lake",-16.2)
+ax=[LO[i]+np.arange(N[i])*V for i in range(3)]
+X,Y,Z=[a.astype(np.float32) for a in np.meshgrid(*ax,indexing="ij")]
 def smin(a,b,k): h=np.clip(.5+.5*(b-a)/k,0,1); return b*(1-h)+a*h-k*h*(1-h)
 def noise(s,seed):
-    n=gaussian_filter(np.random.default_rng(seed).standard_normal(N).astype(np.float32), s/V, mode="wrap"); return n/n.std()
-def capsule(a,b,r,X,Y,Z):
-    a=np.array(a,float); b=np.array(b,float); d=b-a
-    t=np.clip(((X-a[0])*d[0]+(Y-a[1])*d[1]+(Z-a[2])*d[2])/(d@d),0,1)
-    return np.sqrt((X-a[0]-t*d[0])**2+(Y-a[1]-t*d[1])**2+(Z-a[2]-t*d[2])**2)-r
-big, small = noise(1.7,1), noise(.75,2)
+    n=gaussian_filter(np.random.default_rng(seed).standard_normal(N).astype(np.float32),s/V,mode="wrap",truncate=3); return n/n.std()
+def box(c,r):   # index window, so small shapes stay fast
+    a=np.clip(np.floor((np.array(c)-r-LO)/V).astype(int),0,N-1); b=np.clip(np.ceil((np.array(c)+r-LO)/V).astype(int)+1,1,N); return tuple(slice(i,j) for i,j in zip(a,b))
+def seg(a,b,P):
+    a=np.array(a,float); d=np.array(b,float)-a; t=np.clip(((P[0]-a[0])*d[0]+(P[1]-a[1])*d[1]+(P[2]-a[2])*d[2])/(d@d),0,1)
+    return np.sqrt((P[0]-a[0]-t*d[0])**2+(P[1]-a[1]-t*d[1])**2+(P[2]-a[2]-t*d[2])**2),t
+big,mid,small=noise(2.4,1),noise(1.15,2),noise(.62,3)
 f=np.full(N,1e3,np.float32); W={}
+layer=np.abs(((Y+big*.7)/1.5)%1-.5)*2   # soft rock layers, good to grab
 for name,c,r,fl,*_ in ROOMS:
-    k=np.sqrt(((X-c[0])/r[0])**2+((Y-c[1])/r[1])**2+((Z-c[2])/r[2])**2)
-    d=(k-1)*min(r)+big*.55+small*.22
+    d=(np.sqrt(((X-c[0])/r[0])**2+((Y-c[1])/r[1])**2+((Z-c[2])/r[2])**2)-1)*min(r)
     W[name]=np.maximum(d,0)
-    f=smin(f,np.maximum(d,(fl+big*(.03 if name=='camp' else .10))-Y).astype(np.float32),.8)
+    k=.4 if name=="camp" else 1.
+    d=d+big*.85*(.7 if name=="camp" else 1)+mid*.34+small*.12+(layer-.5)*.55
+    f=smin(f,np.maximum(d,(fl+k*(big*.16+mid*.05))-Y).astype(np.float32),.9)
 for a,b,r,name in TUNNELS:
-    d=capsule(a,b,r,X,Y,Z)+big*.22+small*.12
-    W[name]=np.minimum(W[name],np.maximum(d,0)); f=smin(f,d.astype(np.float32),.8)
-for c,h in LEDGES:
-    q=np.stack([np.abs(X-c[0])-h[0],np.abs(Y-c[1])-h[1],np.abs(Z-c[2])-h[2]])
-    d=np.linalg.norm(np.maximum(q,0),axis=0)+np.minimum(q.max(0),0)-.25+small*.12
-    f=np.maximum(f,-d)
+    d,_=seg(a,b,(X,Y,Z)); d=d-r+big*.28+mid*.16+small*.08+(layer-.5)*.3
+    W[name]=np.minimum(W[name],np.maximum(d,0)); f=smin(f,d.astype(np.float32),.9)
+del layer
+for n_,c,r,lv in POOLS:
+    w=box(c,max(r)+1.5); P=(X[w],Y[w],Z[w])
+    d=(np.sqrt(sum(((p-q)/s)**2 for p,q,s in zip(P,c,r)))-1)*min(r)+mid[w]*.12
+    f[w]=smin(f[w],np.maximum(d,P[1]-(c[1]+.9)),.4)
+samp=lambda F,P: map_coordinates(F,((np.atleast_2d(P)-LO)/V).T,order=1,mode="nearest")
+def march(p,d,mx=40):
+    p=np.array(p,float); d=np.array(d,float); d/=np.linalg.norm(d); t=np.arange(0,mx,.15); s=samp(f,p+t[:,None]*d); i=np.flatnonzero(s>0)
+    return p+d*(t[i[0]] if len(i) else mx)
+def solid(a,b,r0,r1,wob=.22):   # tapered rock from a to b
+    c=(np.array(a)+np.array(b))/2; w=box(c,np.linalg.norm(np.array(b)-np.array(a))/2+max(r0,r1)+1); d,t=seg(a,b,(X[w],Y[w],Z[w]))
+    f[w]=np.maximum(f[w],-(d-(r0+(r1-r0)*t)+mid[w]*wob+small[w]*.10))
+# stalagmites, stalactites, columns and boulders
+R_={r[0]:r for r in ROOMS}
+def spot(name,k=.8):
+    c,r=R_[name][1],R_[name][2]; a=rng.uniform(0,2*np.pi); q=np.sqrt(rng.uniform(.08,1))*k; return np.array([c[0]+np.cos(a)*r[0]*q,c[1],c[2]+np.sin(a)*r[2]*q])
+keep=[((0,-3,0),7.5),((8.6,-3,7),4.5),((0,-6,-20),3),((0,-3,-10),4),((-6,-7,-37),4.5),((4,-48,-62),4),((3,-62,-44),4),((38,0,-42),3.5),((50,-13,-44),4),((18,-66,-29),3.5),((-9,2,7),3),((9,0,-4),3),((13,-6,-24),3),((7.5,-8,-24.5),4)]
+clear=lambda p,r: all(np.hypot(p[0]-k[0][0],p[2]-k[0][2])>k[1]+r for k in keep)
+feat=dict(camp=(3,9,0,0),hollow=(5,10,2,4),lake=(0,16,6,3),grotto=(5,12,2,5),crystal=(7,14,2,5),deep=(8,16,4,7))
+for name,(up,down,cols,rocks) in feat.items():
+    for kind,num in (("up",up),("down",down),("col",cols),("rock",rocks)):
+        done=0
+        for _ in range(num*8):
+            if done>=num: break
+            p=spot(name,.95 if kind=="down" else .85); r=rng.uniform(.45,1.05)
+            if kind!="down" and not clear(p,r+.5): continue
+            if name=="camp" and kind=="down" and np.hypot(p[0],p[2]-2.5)<4: continue
+            g=march(p,(0,-1,0)); t=march(p,(0,1,0)); h=t[1]-g[1]
+            if h<4 or t[1]>12: continue
+            lean=rng.normal(0,.35,3)*[1,0,1]
+            if kind=="up": solid(g-[0,.6,0],g+[0,rng.uniform(1.4,min(5,h*.45)),0]+lean,r*1.25,.14)
+            elif kind=="down": solid(t+[0,.6,0],t-[0,rng.uniform(1.2,min(4.5,h*.36)),0]+lean,r*.95,.10)
+            elif kind=="col": solid(g-[0,.6,0],t+[0,.6,0]+lean*2,r*1.9,r*1.3,.4)
+            else:
+                b=g+rng.normal(0,.8,3)*[1,0,1]; solid(g+[0,.2,0],b+[0,rng.uniform(.4,1.3),0],r*1.5,r*1.1,.45)
+            done+=1
+# hand-placed stepping stones and shelves
+for c,r,h in [((26,-21,-42),1.7,6.0),((31,-21,-36),1.5,6.6),((37,-21,-34),1.8,6.2),((43,-21,-38),1.4,7.2),((44,-21,-47),1.9,6.1),((33,-21,-51),1.6,6.7),((36,-21,-43),2.6,5.9)]:
+    solid(np.array(c)-[0,1,0],np.array(c)+[0,h-.4,0],r*1.35,r,.3)
+for c,r in [((-9.5,-1.6,6.5),1.5),((-10.4,.2,8.2),1.3),((14,-67.5,-30),1.4),((-10,-42,-76),2.2),((10,-44,-79),2.0),((9,-37,-66),1.8),((-8,-33,-64),1.7),((-1,-30,-83),2.2)]:
+    solid(np.array(c)-[1.2,.2,0],np.array(c)+[1.2,0,0],r*.8,r*.8,.35)
+FALLS=[]
+def fall(start,d,rise,out,lv,wide):
+    d=np.array(d,float); d/=np.linalg.norm(d); w_=march(start,d); top=w_-d*out+[0,rise,0]; FALLS.append(dict(p=[round(float(x),3) for x in top],b=lv,w=wide,d=[round(float(-x),3) for x in d]))
+def carve_falls():
+  for q in FALLS:
+    top=np.array(q['p']); d=-np.array(q['d']); lv,wide=q['b'],q['w']; k=np.arange(0,top[1]-lv+.4,.45)
+    for y in k:   # clear space in front, leave rock behind
+        c=np.array([top[0],top[1]-y,top[2]])-d*(.8+.5*np.sqrt(y/max(k[-1],1))); r=wide*.58+.6; w=box(c,r+1); dd=np.sqrt((X[w]-c[0])**2+(Y[w]-c[1])**2+(Z[w]-c[2])**2)-r; f[w]=smin(f[w],dd.astype(np.float32),.3)
+fall((40,-6,-44),(1,0,0),1.0,.3,LAKE[1],3.4); fall((5,-.9,4.2),(1,0,.75),.7,.1,POOLS[0][3],1.0); fall((-36,-19.5,-48),(-1,0,-.3),1.4,.15,POOLS[1][3],1.7)
+# climbing: rock bridges high across the caves, and shelves up the walls
+def across(name,y,ang,r):
+    c=np.array(R_[name][1],float); c[1]=y; d=np.array([np.cos(ang),0,np.sin(ang)]); a=march(c,d); b=march(c,-d); solid(a+d*.6,(a+b)/2+[0,.9,0],r*1.25,r,.35); solid((a+b)/2+[0,.9,0],b-d*.6,r,r*1.25,.35)
+for a in [("hollow",-1.0,2.4,.62),("lake",-8.5,.55,.85),("lake",-5.0,2.0,.7),("grotto",-14.5,.4,.75),("crystal",-44,.7,.85),("crystal",-35.5,2.3,.8),("crystal",-28,1.2,.7),("deep",-69,.35,.9),("deep",-64.5,2.1,.75)]: across(*a)
+for name,num,lo,hi in [("camp",5,-.6,3.2),("hollow",8,-5.6,0),("lake",11,-14,-4),("grotto",8,-22,-11),("crystal",14,-48,-26),("deep",11,-74,-62)]:
+    for i in range(num):
+        c=np.array(R_[name][1],float); c[1]=lo+(hi-lo)*(i+.5)/num; a=2.4*i+rng.uniform(-.3,.3); w_=march(c,(np.cos(a),0,np.sin(a)))
+        if not clear(w_,0) and name!="camp": continue
+        t=np.array([-np.sin(a),0,np.cos(a)]); solid(w_-t*1.1,w_+t*1.1,.62,.5,.2)
+carve_falls()
 f[[0,-1]]=1;f[:,[0,-1]]=1;f[:,:,[0,-1]]=1
-samp=lambda F,P: map_coordinates(F,((P-LO)/V).T,order=1,mode="nearest")
 # --- surface nets ---
-ins=f<0
-C=[ins[i:N[0]-1+i,j:N[1]-1+j,k:N[2]-1+k] for i in(0,1) for j in(0,1) for k in(0,1)]
-cnt=sum(c.astype(np.int8) for c in C); act=(cnt>0)&(cnt<8)
-ids=np.full(act.shape,-1); ids[act]=np.arange(act.sum()); cells=np.argwhere(act)
-P=np.zeros((len(cells),3)); cn=np.zeros(len(cells))
-cor=[(i,j,k) for i in(0,1) for j in(0,1) for k in(0,1)]
+ins=f<0; C=[ins[i:N[0]-1+i,j:N[1]-1+j,k:N[2]-1+k] for i in(0,1) for j in(0,1) for k in(0,1)]
+cnt=sum(c.astype(np.int8) for c in C); act=(cnt>0)&(cnt<8); ids=np.full(act.shape,-1); ids[act]=np.arange(act.sum()); cells=np.argwhere(act)
+P=np.zeros((len(cells),3)); cn=np.zeros(len(cells)); cor=[(i,j,k) for i in(0,1) for j in(0,1) for k in(0,1)]
 for a in cor:
     for b in cor:
         if sum(b)-sum(a)==1 and all(y>=x for x,y in zip(a,b)):
-            fa=f[tuple((cells+a).T)]; fb=f[tuple((cells+b).T)]; m=(fa<0)!=(fb<0)
-            t=np.where(m,fa/np.where(m,fa-fb,1),0)
+            fa=f[tuple((cells+a).T)]; fb=f[tuple((cells+b).T)]; m=(fa<0)!=(fb<0); t=np.where(m,fa/np.where(m,fa-fb,1),0)
             P[m]+=(np.array(a)+t[:,None]*(np.array(b)-np.array(a)))[m]; cn[m]+=1
-P=LO+(cells+P/cn[:,None])*V
+P=LO+(cells+P/cn[:,None]+rng.uniform(-.07,.07,P.shape))*V
 T=[]
 for d in range(3):
     s=[slice(None)]*3; e=[slice(None)]*3; s[d]=slice(0,-1); e[d]=slice(1,None)
     ch=np.argwhere(ins[tuple(s)]!=ins[tuple(e)]); u,v=[(1,2),(2,0),(0,1)][d]
-    ch=ch[(ch[:,u]>0)&(ch[:,v]>0)&(ch[:,u]<N[u]-1)&(ch[:,v]<N[v]-1)]
-    eu=np.eye(3,dtype=int)[u]; ev=np.eye(3,dtype=int)[v]
-    q=[ids[tuple(p.T)] for p in(ch-eu-ev,ch-ev,ch,ch-eu)]
-    air=ins[tuple(ch.T)]; q=np.stack(q,1); q[air]=q[air][:,::-1]
-    def nn(a,b,c):
-        m=np.cross(P[q[:,b]]-P[q[:,a]],P[q[:,c]]-P[q[:,a]]); return m/np.maximum(np.linalg.norm(m,axis=1),1e-9)[:,None]
-    # pick the diagonal that doesn't fold over
-    s0=(nn(0,1,2)*nn(0,2,3)).sum(1); s1=(nn(1,2,3)*nn(1,3,0)).sum(1); alt=s1>s0+1e-6
-    T+= [q[~alt][:,[0,1,2]],q[~alt][:,[0,2,3]],q[alt][:,[1,2,3]],q[alt][:,[1,3,0]]]
-T=np.concatenate(T)
-A=P[T]; n=np.cross(A[:,1]-A[:,0],A[:,2]-A[:,0]); ln=np.linalg.norm(n,axis=1); ok=ln>1e-6
-A,n=A[ok],n[ok]/ln[ok][:,None]; cen=A.mean(1)
-if np.mean(samp(f,cen+n*.3)<0)<.5: n=-n; A=A[:,::-1]
-print("triangles",len(A),"normals into air",np.mean(samp(f,cen+n*.3)<0))
-# --- which room owns each face ---
-names=[r[0] for r in ROOMS]; w=np.stack([1/(samp(W[k],cen)+.35)**3 for k in names],1); w/=w.sum(1,keepdims=True); own=w.argmax(1)
-rock=w@np.array([r[4] for r in ROOMS]); flr=w@np.array([r[5] for r in ROOMS])
-k=np.clip((n[:,1]-.45)/.3,0,1)[:,None]; col=rock*(1-k)+flr*k
-col*=(1+rng.normal(0,.055,(len(col),1)))*(1+.09*samp(big,cen))[:,None]
+    ch=ch[(ch[:,u]>0)&(ch[:,v]>0)&(ch[:,u]<N[u]-1)&(ch[:,v]<N[v]-1)]; eu=np.eye(3,dtype=int)[u]; ev=np.eye(3,dtype=int)[v]
+    q=np.stack([ids[tuple(p.T)] for p in(ch-eu-ev,ch-ev,ch,ch-eu)],1); air=ins[tuple(ch.T)]; q[air]=q[air][:,::-1]
+    def nn(a,b,c): m=np.cross(P[q[:,b]]-P[q[:,a]],P[q[:,c]]-P[q[:,a]]); return m/np.maximum(np.linalg.norm(m,axis=1),1e-9)[:,None]
+    alt=(nn(1,2,3)*nn(1,3,0)).sum(1)>(nn(0,1,2)*nn(0,2,3)).sum(1)+1e-6
+    T+=[q[~alt][:,[0,1,2]],q[~alt][:,[0,2,3]],q[alt][:,[1,2,3]],q[alt][:,[1,3,0]]]
+T=np.concatenate(T); A=P[T]; n=np.cross(A[:,1]-A[:,0],A[:,2]-A[:,0]); ln=np.linalg.norm(n,axis=1); ok=ln>1e-6
+T,A,n=T[ok],A[ok],n[ok]/ln[ok][:,None]
+if np.mean(samp(f,A.mean(1)+n*.3)<0)<.5: n=-n; A=A[:,::-1]; T=T[:,::-1]
+# drop rock nobody can ever see (sealed pockets)
+lab,_=label(f<0); home=lab[tuple(np.round((np.zeros(3)-LO)/V).astype(int))]; cen=A.mean(1)
+o=lab[tuple(np.clip(np.round((cen+n*.55-LO)/V).astype(int),0,N-1).T)]==home
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+gr=coo_matrix((np.ones(len(T)*2),(np.r_[T[:,0],T[:,1]],np.r_[T[:,1],T[:,2]])),shape=(len(P),len(P))); _,comp=connected_components(gr,False); ct=comp[T[:,0]]
+share=np.bincount(ct,o,comp.max()+1)/np.maximum(np.bincount(ct,minlength=comp.max()+1),1); o=share[ct]>.3
+T,A,n,cen=T[o],A[o],n[o],cen[o]
+bad=(samp(f,cen+n*.3)>0)&(samp(f,cen-n*.3)<0); A[bad]=A[bad][:,::-1]; T[bad]=T[bad][:,::-1]; n[bad]*=-1   # folded faces look the right way
+print("triangles",len(A),"facing air",round(float(np.mean(samp(f,cen+n*.3)<0)),4))
+vn=np.zeros_like(P); [np.add.at(vn,T[:,i],n) for i in range(3)]; vn/=np.maximum(np.linalg.norm(vn,axis=1),1e-9)[:,None]
+# --- rock colours: four tones mixed by noise and layers, ground on flat parts ---
+names=[r[0] for r in ROOMS]; w=np.stack([1/(samp(W[k],cen)+.4)**3 for k in names],1); w/=w.sum(1,keepdims=True); own=w.argmax(1)
+tones=np.array([r[4] for r in ROOMS]); n1,n2,n3=samp(big,cen),samp(mid,cen),samp(small,cen)
+lay=np.sin(cen[:,1]*2.1+n1*1.3)+.5*np.sin(cen[:,1]*4.7+n2)
+mixw=np.stack([np.clip(.55+.5*n2+.35*lay,.02,None),np.full(len(cen),.9),np.clip(.35-.55*n2+.3*n3,.02,None),np.clip(.55*n1-.35,.0,None)*1.6],1); mixw=mixw**1.6; mixw/=mixw.sum(1,keepdims=True)
+rock=np.einsum("ir,rtc,it->ic",w,tones,mixw)
+g1=w@np.array([r[5] for r in ROOMS]); g2=w@np.array([r[6] for r in ROOMS]); gm=np.clip(.5+.9*n2,0,1)[:,None]; ground=g1*gm+g2*(1-gm)
+flat=np.clip((n[:,1]-.42)/.3,0,1); moss=np.clip(n2*.9+n1*.5-.55+(n[:,1]-.1)*.9,0,1)*(w@np.array([.15,.9,.6,1.,.1,.1,.7,.1,.1]))
+k=np.maximum(flat,moss*.85)[:,None]; mossc=w@np.array([(.46,.52,.24),(.38,.54,.20),(.34,.56,.36),(.16,.54,.40),(.4,.4,.6),(.4,.36,.36),(.34,.58,.36),(.5,.5,.26),(.5,.4,.36)])
+col=rock*(1-k)+(ground*(1-moss[:,None]*.7)+mossc*moss[:,None]*.7)*k; col*=1+rng.normal(0,.035,(len(col),1)); soft=k[:,0]
 # --- props ---
-def drop(p,mx=60):
-    y=0.
-    for _ in range(int(mx/.15)):
-        if samp(f,np.array([p-[0,y,0]]))[0]>0: break
-        y+=.15
-    return y
 taken=[]
-def far(p,d): return all(np.linalg.norm(p-q)>d for q in taken)
-def pick(room,num,kind,gap,avoid=()):
-    out=[]; o=names.index(room); fl=ROOMS[o][3]
-    inroom=(own==o)&(np.abs(cen-np.array(ROOMS[o][1])).max(1)<17)
-    if kind=="floor": m=inroom&(n[:,1]>.9)
-    elif kind=="wall": m=inroom&(np.abs(n[:,1])<.55)&(cen[:,1]-fl<2.1)&(cen[:,1]-fl>.35)
-    elif kind=="high": m=inroom&(np.abs(n[:,1])<.6)&(cen[:,1]-fl<4.5)&(cen[:,1]-fl>2.2)
-    elif kind=="roof": m=inroom&(n[:,1]<-.6)
+far=lambda p,d: all(np.linalg.norm(p-q)>d for q in taken)
+def pick(room,num,kind,gap,avoid=(),lift=.7):
+    o=names.index(room); fl=ROOMS[o][3]; h=cen[:,1]-(LAKE[1] if room=="lake" else fl); r=ROOMS[o][2]
+    inr=(own==o)&((((cen-np.array(ROOMS[o][1]))/np.array(r))**2).sum(1)<1.5)
+    m=inr&{"floor":(n[:,1]>.88)&(h>-1),"wall":(np.abs(n[:,1])<.6)&(h<1.7)&(h>.3),"climb":(np.abs(n[:,1])<.6)&(h>2.5)&(h<22),"high":(np.abs(n[:,1])<.6)&(h<4.6)&(h>2.0),"roof":n[:,1]<-.6,"under":(n[:,1]>-.2)&(h<-1.5)}[kind]
+    out=[]
     for i in rng.permutation(np.flatnonzero(m)):
         p=cen[i]
-        if not far(p,gap) or any(np.linalg.norm(p-np.array(a[0]))<a[1] for a in avoid): continue
-        if samp(f,np.array([p+n[i]*.7]))[0]>-.3: continue
+        if any(np.linalg.norm(p-np.array(a[0]))<a[1] for a in avoid) or not far(p,gap) or samp(f,p+n[i]*lift)[0]>-.3: continue
         taken.append(p); out.append((p,n[i]))
         if len(out)==num: break
     if len(out)<num: print("only",len(out),"of",num,room,kind)
     return out
-J=dict(ores=[],stones=[],lanterns=[],shrooms=[],crystals=[],frames=[],rooms={r[0]:dict(c=r[1],r=r[2],floor=r[3]) for r in ROOMS})
-R=lambda v:[round(float(x),3) for x in v]
-campgear=[((0,-3,0),5),((-6,-3,-1),4),((6,-3,-1),4),((-4,-3,5),3.5),((2.6,-3,-2),3)]
-for room,num in dict(camp=6,pebble=8,nook=4,amber=8,grotto=6,star=9).items():
-    J["lanterns"]+=[dict(p=R(p),n=R(q)) for p,q in pick(room,num,"high",4.5)]
-for room,o in dict(pebble=dict(copper=8,amber=2),nook=dict(copper=4,amber=3),amber=dict(amber=9,copper=4,frost=4),grotto=dict(frost=9,amber=3,opal=4),star=dict(opal=8,star=7,frost=3)).items():
-    for t,num in o.items(): J["ores"]+=[dict(t=t,p=R(p),n=R(q)) for p,q in pick(room,num,"wall",1.7)]
-for room,num in dict(camp=4,pebble=14,nook=8,amber=5,grotto=5,star=4).items():
-    for p,q in pick(room,num,"floor",1.5,campgear if room=="camp" else ()):
-        J["stones"].append(dict(t="geode" if rng.random()<.16 else("smooth" if rng.random()<.45 else "pebble"),p=R(p)))
-for p,q in pick("grotto",20,"floor",1.9): J["shrooms"].append(dict(p=R(p),s=round(float(rng.uniform(.6,2.4)),2)))
-for p,q in pick("nook",4,"floor",1.4): J["shrooms"].append(dict(p=R(p),s=round(float(rng.uniform(.35,.7)),2)))
-for p,q in pick("star",16,"roof",2.0)+pick("amber",7,"roof",2.5): J["crystals"].append(dict(p=R(p),n=R(q),s=round(float(rng.uniform(.6,1.6)),2),c="star" if p[1]<-50 else "amber"))
-# --- baked light ---
-L=[((0,9,1.5),(1.0,.95,.82),22,3.2)]
-for l in J["lanterns"]: L.append((np.array(l["p"])+np.array(l["n"])*.45,(1.,.74,.44),13,2.3))
-for s in J["shrooms"]: L.append((np.array(s["p"])+[0,s["s"]*.9,0],(.25,.95,.85),4+3.5*s["s"],1.1))
-for c in J["crystals"]: L.append((np.array(c["p"])+np.array(c["n"])*.8,(1.,.5,.85) if c["c"]=="star" else (1.,.62,.2),9,1.5))
-GEM=dict(copper=(1,.5,.3),amber=(1,.68,.15),frost=(.45,.8,1),opal=(.55,1,.72),star=(1,.55,.9))
-for o in J["ores"]: L.append((np.array(o["p"])+np.array(o["n"])*.6,GEM[o["t"]],3.2,.4))
-Q=A.reshape(-1,3); QN=np.repeat(n,3,0); lit=np.zeros_like(Q)
+Rd=lambda v:[round(float(x),3) for x in v]
+J=dict(ores=[],stones=[],lanterns=[],shrooms=[],crystals=[],plants=[],signs=[],falls=[],rooms={r[0]:dict(c=r[1],r=r[2],floor=r[3]) for r in ROOMS},water=[])
+gear=[((0,-3,0),6.5),((-7,-3,-3),4),((7,-3,-3),4),((-6,-3,5),4),((8.6,-3,7),4),((0,-3,-9),3.5)]
+for room,num in dict(camp=9,hollow=8,lake=9,grotto=5,crystal=8,deep=11,falls=2,loft=2,vault=2).items(): J["lanterns"]+=[dict(p=Rd(p),n=Rd(q)) for p,q in pick(room,num,"high",3.6 if num<3 else 5)]
+O=dict(hollow=dict(copper=10,iron=5),lake=dict(iron=4,frost=6,copper=3),grotto=dict(amber=10,iron=4,opal=3),crystal=dict(frost=6,opal=5,gold=3),deep=dict(gold=9,opal=4,star=7),falls=dict(gold=2,opal=2),loft=dict(amber=2,gold=1),vault=dict(star=3,gold=2))
+for room,o in O.items():
+    for t,num in o.items(): J["ores"]+=[dict(t=t,p=Rd(p),n=Rd(q)) for p,q in pick(room,num,"wall",1.3 if room in("falls","loft","vault") else 1.9)]
+for room,kind,o in (("crystal","climb",dict(frost=4,opal=4,gold=3)),("lake","under",dict(frost=2,gold=2)),("deep","climb",dict(star=2,gold=2)),("grotto","climb",dict(amber=3))):
+    for t,num in o.items(): J["ores"]+=[dict(t=t,p=Rd(p),n=Rd(q)) for p,q in pick(room,num,kind,2)]
+for room,num in dict(camp=5,hollow=16,lake=6,grotto=8,crystal=5,deep=6,falls=3,loft=4,vault=2).items():
+    for p,q in pick(room,num,"floor",1.1,gear if room=="camp" else ()): J["stones"].append(dict(t="geode" if rng.random()<(.8 if room in("falls","loft","vault") else .15) else("smooth" if rng.random()<.45 else "pebble"),p=Rd(p)))
+for p,q in pick("grotto",9,"floor",3.0,[((-40,-25,-49),6)]): J["shrooms"].append(dict(p=Rd(p),s=round(float(rng.uniform(2.6,5.2)),2),k=int(rng.integers(3))))
+for room,num,a,b in(("grotto",34,.35,1.3),("hollow",7,.3,.6),("falls",4,.3,.7),("lake",5,.3,.7)):
+    for p,q in pick(room,num,"floor",.7): J["shrooms"].append(dict(p=Rd(p),s=round(float(rng.uniform(a,b)),2),k=int(rng.integers(3))))
+for room,kind,num,a,b,c in(("crystal","roof",16,.9,2.2,None),("crystal","floor",12,.9,2.6,None),("crystal","climb",14,.7,1.7,None),("deep","roof",12,.6,1.5,"star"),("lake","roof",7,.7,1.4,"frost"),("vault","roof",3,.4,.8,"star"),("falls","roof",3,.4,.8,"frost")):
+    for p,q in pick(room,num,kind,1.8,keep[:0]): J["crystals"].append(dict(p=Rd(p),n=Rd(q),s=round(float(rng.uniform(a,b)),2),c=c or str(rng.choice(["frost","opal","star","violet"]))))
+for room,num in dict(hollow=46,lake=40,grotto=70,camp=14,falls=12).items():
+    for p,q in pick(room,num,"floor",.42,gear if room=="camp" else (),.4): J["plants"].append(dict(p=Rd(p),n=Rd(q),s=round(float(rng.uniform(.6,1.4)),2),k=int(rng.integers(2)),r=room))
+# ropes and vines to climb: from the roof down to just above the ground
+J["ropes"]=[]
+for name,num in dict(camp=3,hollow=5,lake=7,grotto=5,crystal=8,deep=7).items():
+    done=0
+    for _ in range(300):
+        if done==num: break
+        p=spot(name,.8); t=march(p,(0,1,0)); g=march(p,(0,-1,0)); g[1]=max(g[1],LAKE[1]) if name=="lake" else g[1]; h=t[1]-g[1]
+        if h<5.5 or t[1]>12 or not far(g,2.5) or (name=="camp" and np.hypot(p[0],p[2])<5): continue
+        if name=="lake" and h>15: continue
+        taken.append(g); J["ropes"].append(dict(t=Rd(t+[0,.3,0]),h=round(float(h-rng.uniform(.5,1.3)),2),v=int(name in("grotto","hollow","lake")))); done+=1
+J["ropes"].append(dict(t=Rd(march((-11.5,4,6.4),(0,1,0))+[0,.3,0]),h=round(float(march((-11.5,4,6.4),(0,1,0))[1]-march((-11.5,4,6.4),(0,-1,0))[1]-.6),2),v=0))
+# waterfalls: found where the wall really is
+J["falls"]=FALLS
+# --- water surfaces: grid with real depth and distance to shore ---
+wb=[]
+for nm,lv,c,r in [(LAKE[0],LAKE[1],R_["lake"][1],21)]+[(a,d,b,max(c)+1.2) for a,b,c,d in POOLS]:
+    st=.8 if r>10 else .4; gx=np.arange(c[0]-r,c[0]+r,st); gz=np.arange(c[2]-r,c[2]+r,st); G=np.stack(np.meshgrid(gx,gz,indexing="ij"),-1); Q=np.concatenate([G[...,:1],np.full(G.shape[:2]+(1,),lv),G[...,1:]],-1).reshape(-1,3)
+    s=samp(f,Q).reshape(G.shape[:2]); dep=np.zeros(s.shape); al=s<0
+    for t in np.arange(.2,7,.2): al&=(samp(f,Q-[0,t,0]).reshape(s.shape)<0); dep[al]=t
+    q=[]
+    for i in range(len(gx)-1):
+        for j in range(len(gz)-1):
+            if min(s[i,j],s[i+1,j],s[i,j+1],s[i+1,j+1])<.1:
+                for a,b in((0,0),(1,0),(1,1),(0,0),(1,1),(0,1)): q+=[gx[i+a],lv,gz[j+b],dep[i+a,j+b],max(0,-s[i+a,j+b])]
+    wb.append(np.array(q,"<f4").tobytes()); J["water"].append(dict(name=nm,y=lv,c=Rd(c),r=float(r),n=len(q)//5,x0=round(float(gx[0]),3),z0=round(float(gz[0]),3),st=st,nx=len(gx),nz=len(gz),d=[round(float(v),1) for v in dep.ravel()]))
+# --- baked light with real shadows ---
+L=[((0,11,2.5),(1.,.93,.78),24,3.6),((38,8,-42),(.80,.95,1.),34,5.0)]
+for l in J["lanterns"]: L.append((np.array(l["p"])+np.array(l["n"])*.5,(1.,.70,.38),12.5,2.4))
+L.append(((-2.2,-2.3,2.2),(1.,.62,.28),11,2.4))    # campfire
+for s in J["shrooms"]: L.append((np.array(s["p"])+[0,s["s"]*.8,0],[(.25,1.,.85),(.35,.75,1.),(.75,.5,1.)][s["k"]],2.6+2.2*s["s"],.55+.18*s["s"]))
+GEM=dict(copper=(1,.5,.3),iron=(.7,.75,.9),gold=(1,.8,.3),amber=(1,.65,.15),frost=(.45,.8,1),opal=(.5,1,.72),star=(1,.5,.88),violet=(.72,.5,1.))
+for c in J["crystals"]: L.append((np.array(c["p"])+np.array(c["n"])*(.5+.5*c["s"]),GEM[c["c"]],4+3.2*c["s"],.8+.35*c["s"]))
+for o in J["ores"]:
+    if o["t"] not in("iron","copper"): L.append((np.array(o["p"])+np.array(o["n"])*.6,GEM[o["t"]],3.0,.45))
+for x,z in((26,-40),(36,-36),(45,-46),(33,-52),(38,-45)): L.append(((x,-15,z),(.25,.85,.95),12,.9))
+L+=[((-40,-24.3,-49),(.2,.9,1.),9,.9),((10,-76.4,-26),(.3,1.,.7),10,1.0),((8.6,-2.6,7),(.4,.85,1.),5,.5)]
+Q=A.reshape(-1,3); QN=n.repeat(3,0)*.62+vn[T].reshape(-1,3)*.5; QN/=np.linalg.norm(QN,axis=1)[:,None]; FN=n.repeat(3,0); lit=np.zeros_like(Q)
+from scipy.spatial import cKDTree
+tree=cKDTree(Q)
 for p,c,r,s in L:
-    p=np.array(p,float); d=p-Q; dist=np.linalg.norm(d,axis=1); i=np.flatnonzero(dist<r)
+    p=np.array(p,float); i=np.array(tree.query_ball_point(p,r))
     if not len(i): continue
-    di=dist[i][:,None]; lam=np.clip((QN[i]*d[i]/np.maximum(di,.05)).sum(1)*.65+.35,0,1)
-    st=Q[i]+QN[i]*.35; vis=np.zeros(len(i))
-    for t in np.linspace(0,.94,12): vis=np.maximum(vis,samp(f,st+(p-st)*t))
-    sh=np.clip(1-vis/.35,0.06,1)
-    lit[i]+=(lam*sh*(1-di[:,0]/r)**2*s)[:,None]*np.array(c)
-ao=np.clip(.35+.65*(-samp(f,Q+QN*1.1)/1.0),.3,1)
-amb=(w@np.array([(.34,.30,.27),(.32,.32,.27),(.31,.32,.29),(.33,.26,.23),(.24,.36,.42),(.36,.29,.46)])).repeat(3,0)
-lit=(lit+amb)*ao[:,None]
-mx=np.maximum(lit.max(1,keepdims=True),1e-6); lit*=1.6*(1-np.exp(-mx/1.6))/mx   # soft limit so nothing burns out
-# --- write ---
-cols=np.clip(col,0,1).repeat(3,0)
-key=np.floor((cen-LO)/16).astype(int); key=key[:,0]*10000+key[:,1]*100+key[:,2]
-heads=[]; blob=[]
+    d=p-Q[i]; di=np.linalg.norm(d,axis=1)[:,None]; lam=np.clip((QN[i]*d/np.maximum(di,.05)).sum(1)*.75+.25,0,1); st=Q[i]+FN[i]*.35; vis=np.zeros(len(i))
+    for t in np.linspace(0,.94,14): vis=np.maximum(vis,samp(f,st+(p-st)*t))
+    lit[i]+=(lam*np.clip(1-vis/.35,0.05,1)*(1-di[:,0]/r)**2*s)[:,None]*np.array(c)
+ao=np.ones(len(Q))
+for t,k_ in((.45,.35),(1.1,.4),(2.4,.35)): ao*=1-k_*np.clip(1+samp(f,Q+FN*t)/(t*.8),0,1)
+amb=(w@np.array([(.52,.44,.40),(.48,.48,.40),(.40,.54,.60),(.34,.52,.56),(.52,.47,.68),(.56,.43,.54),(.42,.56,.58),(.54,.46,.40),(.58,.48,.50)])).repeat(3,0)
+lit=(lit+amb)*ao[:,None]; mx=np.maximum(lit.max(1,keepdims=True),1e-6); lit*=1.75*(1-np.exp(-mx/1.75))/mx
+cols=np.clip(col,0,1).repeat(3,0); sv=soft.repeat(3)[:,None]
+key=np.floor((cen-LO)/16).astype(int); key=key[:,0]*10000+key[:,1]*100+key[:,2]; heads=[]; blob=[]
 for kk in np.unique(key):
-    m=np.repeat(key==kk,3); heads.append(int(m.sum())); blob.append(np.concatenate([Q[m],QN[m],cols[m],lit[m]],1).astype("<f4").tobytes())
+    m=np.repeat(key==kk,3); heads.append(int(m.sum())); blob.append(np.concatenate([Q[m],FN[m],cols[m],lit[m],sv[m]],1).astype("<f4").tobytes())
 os.makedirs(OUT,exist_ok=True); open(f"{OUT}/.gdignore","w").close()
-open(f"{OUT}/cave.bin","wb").write(b"".join(blob)); json.dump(heads,open(f"{OUT}/cave_chunks.json","w")); json.dump(J,open(f"{ROOT}/cave/props.json","w"))
+open(f"{OUT}/cave.bin","wb").write(b"".join(blob)); json.dump(heads,open(f"{OUT}/cave_chunks.json","w")); open(f"{OUT}/water.bin","wb").write(b"".join(wb)); json.dump(J,open(f"{ROOT}/cave/props.json","w"))
 if len(sys.argv)>1: np.savez_compressed(sys.argv[1],f=f.astype(np.float16),lo=LO,v=V)
 print("chunks",len(heads),{k:len(v) for k,v in J.items()})
-# connectivity: is every room reachable for a body of radius .3?
-from scipy.ndimage import label
-lab,_=label(f<-.3); g=lambda c: lab[tuple(np.round((np.array(c)-LO)/V).astype(int))]
-print("connected:",{r[0]:bool(g(r[1])==g((0,0,0)) and g(r[1])>0) for r in ROOMS})
+lab,_=label(f<-.32); g=lambda c: lab[tuple(np.round((np.array(c)-LO)/V).astype(int))]
+print("connected:",{r[0]:any(g(np.array(r[1])+[0,o,0])==g((0,0,0)) for o in(0,2,-2,4)) for r in ROOMS})
+# --- painted rock texture: R = big brush patches, G = cracks and strokes, B = grain, A unused ---
+S=256; r2=np.random.default_rng(5); yy,xx=np.mgrid[0:S,0:S]
+def vor(k,seed):
+    q=np.random.default_rng(seed).uniform(0,S,(k,2)); v=np.random.default_rng(seed+1).uniform(0,1,k); d=np.stack([np.hypot((np.abs(yy-a)+S/2)%S-S/2,((np.abs(xx-b)+S/2)%S-S/2)*.62) for a,b in q]); o=np.sort(d,0); return v[d.argmin(0)],np.clip((o[1]-o[0])/7,0,1)
+gn=lambda s: (lambda z:(z-z.min())/(z.max()-z.min()))(gaussian_filter(r2.standard_normal((S,S)),s,mode="wrap"))
+a1,e1=vor(26,1); a2,e2=vor(110,7)
+RR=.55*a1+.25*a2+.2*gn(9); GG=np.clip(.25+.75*e1**.6,0,1)*np.clip(.55+.45*e2**.5,0,1); BB=.6*gn((1.1,3.2))+.4*gn(1)
+np.stack([RR,GG,BB],-1).clip(0,1).__mul__(255).astype(np.uint8).tofile(f"{OUT}/paint.rgb")
