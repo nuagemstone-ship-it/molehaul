@@ -1,6 +1,7 @@
 class_name MeshLib
 extends RefCounted
-## Every prop is built from chunky flat-shaded shapes here. Colour alpha = how much it glows.
+## Small shapes built in code, text and bursts of chips. The real models come from Blender, see models.gd.
+## Colour alpha = how much it glows.
 
 static var _mat: ShaderMaterial
 var _v: PackedVector3Array = PackedVector3Array()
@@ -16,7 +17,6 @@ static func material() -> ShaderMaterial:
 	if _mat == null:
 		_mat = ShaderMaterial.new()
 		_mat.shader = load("res://scripts/prop.gdshader")
-		_mat.set_shader_parameter("paint", load("res://cave/paint.res"))
 	return _mat
 
 
@@ -156,7 +156,10 @@ func mesh() -> ArrayMesh:
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = _v
 	arr[Mesh.ARRAY_NORMAL] = _n
-	arr[Mesh.ARRAY_COLOR] = _c
+	var packed: PackedColorArray = PackedColorArray()
+	for c: Color in _c:   # the shader squares colours again, which keeps dark tones smooth
+		packed.append(Color(sqrt(maxf(c.r, 0.0)), sqrt(maxf(c.g, 0.0)), sqrt(maxf(c.b, 0.0)), c.a * 0.5))
+	arr[Mesh.ARRAY_COLOR] = packed
 	arr[Mesh.ARRAY_TEX_UV] = _uv
 	var m: ArrayMesh = ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
@@ -181,13 +184,24 @@ static func up_basis(n: Vector3, spin: float = 0.0) -> Basis:
 	return Basis(x, y, x.cross(y)).rotated(y, spin)
 
 
+static var _font: Font
+
+
+static func font() -> Font:
+	if _font == null:
+		_font = load("res://fonts/lilita.woff2")
+	return _font
+
+
 static func text(s: String, size: float, col: Color = Color(1, 0.96, 0.86)) -> Label3D:
 	var l: Label3D = Label3D.new()
+	l.font = font()
 	l.text = s
 	l.font_size = 64
 	l.pixel_size = size / 64.0
-	l.outline_size = 8
-	l.outline_modulate = Color(0.13, 0.08, 0.10)
+	l.outline_size = 14
+	l.outline_modulate = Color(0.11, 0.07, 0.10)
+	l.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	l.modulate = col
 	l.shaded = false
 	return l

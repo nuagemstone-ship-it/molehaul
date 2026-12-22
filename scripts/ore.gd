@@ -1,85 +1,44 @@
 class_name Ore
 extends StaticBody3D
-## Ore in the wall. It cracks and loses pieces as you hit it, then breaks into nuggets.
+## Ore in the wall. Hits make it flash, shake and lose chips; the sound climbs until it bursts into pieces.
 
-const RESPAWN: float = 150.0
+const RESPAWN: float = 45.0      ## seconds until it grows back
 
 var id: String = "copper"
+var big: bool = true            ## large nodes sit in a dark rock and drop more
 var out: Vector3 = Vector3.UP   ## direction away from the wall
 var hp: float = 1.0
 var broken: bool = false
 var _vis: MeshInstance3D
 var _shape: CollisionShape3D
 var _shake: float = 0.0
+var _flash: float = 0.0
 var _back: float = 0.0
-static var _meshes: Dictionary = {}
+var _grow: float = 1.0
+static var _white: ShaderMaterial
 
 
-## stage 0 = untouched, 1 = cracked, 2 = nearly broken
-static func mesh_for(item: String, stage: int) -> ArrayMesh:
-	var key: String = item + str(stage)
-	if not _meshes.has(key):
-		var c: Color = Game.ITEMS[item]["color"]
-		var r: RandomNumberGenerator = RandomNumberGenerator.new()
-		r.seed = hash(item)
-		var m: MeshLib = MeshLib.new()
-		var rock: Color = {"copper": Color(0.44, 0.31, 0.27), "iron": Color(0.25, 0.25, 0.30), "gold": Color(0.40, 0.30, 0.26), "amber": Color(0.32, 0.27, 0.22)}.get(item, Color(0.33, 0.30, 0.42))
-		var shrink: float = 1.0 - 0.10 * stage
-		m.blob(MeshLib.at(Vector3(0, 0.02, 0), Vector3(0.33, 0.17, 0.31) * shrink), 0.20 + 0.08 * stage, 5 + stage, MeshLib.matte(rock))
-		m.blob(MeshLib.at(Vector3(0.19, 0.0, 0.10), Vector3(0.16, 0.12, 0.15) * shrink), 0.25, 8, MeshLib.matte(rock.lightened(0.08)), 0)
-		m.blob(MeshLib.at(Vector3(-0.17, 0.0, -0.14), Vector3(0.15, 0.11, 0.16) * shrink), 0.25, 9, MeshLib.matte(rock.darkened(0.12)), 0)
-		var full: int = 9
-		var left: int = full - stage * 3
-		for i: int in full:
-			var a: float = TAU * i / full * 2.0 + r.randf() * 0.6
-			var k: float = 0.02 if i == 0 else r.randf_range(0.10, 0.27)
-			var big: float = r.randf_range(0.75, 1.25)
-			var turn: Vector3 = Vector3(r.randf() * 3.0, r.randf() * 3.0, r.randf() * 3.0)
-			if i >= left:
-				continue
-			var p: Vector3 = Vector3(cos(a) * k, 0.155 - k * 0.32, sin(a) * k)
-			var lean: Vector3 = Vector3(cos(a) * k * 2.6, 1, sin(a) * k * 2.6)
-			match item:
-				"copper":
-					m.gloss(0.7).blob(MeshLib.at(p, Vector3(0.075, 0.05, 0.075) * big, turn), 0.22, i, MeshLib.glow(c, 0.14), 0)
-					if i % 3 == 0:
-						m.gloss(0.2).blob(MeshLib.at(p + Vector3(0.05, 0.0, 0.03), Vector3.ONE * 0.03, turn), 0.2, i, MeshLib.matte(Color(0.35, 0.70, 0.58)), 0)
-				"iron":
-					m.gloss(1.0).box(MeshLib.at(p, Vector3.ONE, turn), Vector3(0.10, 0.075, 0.085) * big, MeshLib.matte(c.darkened(0.12 * (i % 3))))
-				"gold":
-					m.gloss(1.0).blob(MeshLib.at(p, Vector3(0.062, 0.05, 0.062) * big, turn), 0.3, i, MeshLib.glow(c, 0.25), 0)
-					m.box(MeshLib.at(p * 0.92, Vector3.ONE, Vector3(0, a, 0.2)), Vector3(0.17, 0.018, 0.026), MeshLib.glow(c.lightened(0.1), 0.2))
-				"amber":
-					m.gloss(0.8).blob(MeshLib.at(p, Vector3(0.062, 0.085, 0.062) * big, turn * 0.15), 0.08, i, MeshLib.glow(c, 0.5), 1 if i == 0 else 0)
-				"frost":
-					m.gloss(1.0).crystal(p - Vector3(0, 0.05, 0), lean, 0.36 * big, 0.034, MeshLib.glow(c, 0.4))
-				"opal":
-					m.gloss(1.0).crystal(p - Vector3(0, 0.05, 0), lean, 0.20 * big, 0.066, MeshLib.glow(c.lerp(Color(0.6, 0.8, 1.0), 0.35 * (i % 3)), 0.45))
-				"star":
-					m.gloss(1.0).crystal(p - Vector3(0, 0.05, 0), lean, 0.34 * big, 0.045, MeshLib.glow(c, 0.75))
-		if stage > 0:
-			m.gloss(0.0)
-			for i: int in 3 + stage * 3:   # dark cracks
-				var a: float = TAU * i / (3.0 + stage * 3.0) + 0.4
-				m.box(Transform3D(Basis(Vector3.UP, -a) * Basis(Vector3.FORWARD, 0.42), Vector3(cos(a) * 0.15, 0.135, sin(a) * 0.15)), Vector3(0.25, 0.02, 0.014 + 0.007 * stage), MeshLib.matte(Color(0.07, 0.04, 0.07)))
-		m.ink(0.009)
-		_meshes[key] = m.mesh()
-	return _meshes[key]
+func full_hp() -> float:
+	return float(Game.ORES[id]["hp"]) * (1.0 if big else 0.6)
+
+
+func reach() -> float:
+	return 0.44 if big else 0.32
 
 
 func _ready() -> void:
 	add_to_group("ores")
 	collision_layer = 1
 	collision_mask = 0
-	hp = float(Game.ORES[id]["hp"])
-	_vis = MeshInstance3D.new()
-	_vis.mesh = mesh_for(id, 0)
-	_vis.visibility_range_end = 40.0
+	hp = full_hp()
+	_vis = Models.node("ore_" + id + ("" if big else "_s"))
+	_vis.visibility_range_end = 42.0
 	add_child(_vis)
 	_shape = CollisionShape3D.new()
 	var s: SphereShape3D = SphereShape3D.new()
-	s.radius = 0.24
+	s.radius = 0.27 if big else 0.17
 	_shape.shape = s
+	_shape.position.y = 0.06
 	add_child(_shape)
 	set_process(false)
 
@@ -87,62 +46,91 @@ func _ready() -> void:
 static func touching(tree: SceneTree, p: Vector3, extra: float = 0.0) -> Ore:
 	for n: Node in tree.get_nodes_in_group("ores"):
 		var o: Ore = n
-		if not o.broken and o.global_position.distance_to(p) < 0.42 + extra:
+		if not o.broken and (o.global_position + o.out * 0.10).distance_to(p) < o.reach() + extra:
 			return o
 	return null
 
 
-func hit(force: float, at: Vector3) -> bool:
+## damage in stone-pickaxe hits, tier = how good the tool is.
+func hit(damage: float, tier: int, at: Vector3) -> bool:
 	if broken:
 		return false
 	set_process(true)
-	var tier: int = int(Game.ORES[id]["tier"])
-	var lv: int = Game.level("pick")
-	if lv < tier:   # too hard: it just rings and sparks
-		Sfx.play("tink", at, 0.0, 0.05, 0.8)
-		_bits(at, 5, Color(1.0, 0.9, 0.55), 0.012, 4.0)
+	if tier < int(Game.ORES[id]["tier"]):   # too hard: it just rings and sparks
+		Sfx.play("too_hard", at, 0.0, 0.05)
+		MeshLib.burst(get_parent(), at, out, 6, Color(1.0, 0.9, 0.55), 0.012, 4.0)
+		_shake = 0.25
 		return false
-	hp -= float(Game.PICKS[lv]["damage"]) * force
+	hp -= damage
 	_shake = 1.0
-	_bits(at, 7, Game.ITEMS[id]["color"], 0.03, 3.0)
-	if hp > 0.0:
-		var part: float = hp / float(Game.ORES[id]["hp"])
-		Sfx.play(Game.ORES[id]["sound"], at, 0.0, 0.05, 1.0 + (1.0 - part) * 0.25)   # rises as it gets close to breaking
-		_vis.mesh = mesh_for(id, 0 if part > 0.67 else (1 if part > 0.34 else 2))
+	_flash = 1.0
+	var c: Color = Game.color_of(id)
+	MeshLib.burst(get_parent(), at, out, 7, c, 0.034, 3.2)
+	MeshLib.burst(get_parent(), at, out, 4, c.lightened(0.45), 0.018, 4.4, 8.0, 0.5)
+	if hp > 0.001:
+		var done: float = 1.0 - hp / full_hp()
+		Sfx.play(Game.ORES[id]["sound"], at, 0.0, 0.04, 1.0 + 0.45 * done)
+		Sfx.play("hit_low", at, -5.0, 0.06, 1.0 + 0.25 * done)
 		return true
-	broken = true
-	_back = RESPAWN
-	_vis.visible = false
-	_shape.set_deferred("disabled", true)
-	Sfx.play("break", at, 2.0)
-	Sfx.play(Game.ORES[id]["sound"], at, 0.0, 0.05, 0.75)
-	_bits(global_position + out * 0.2, 16, Game.ITEMS[id]["color"], 0.035, 3.5)
-	_bits(global_position + out * 0.15, 9, Color(0.36, 0.30, 0.36), 0.085, 2.6)
-	for i: int in 3:
-		var l: Loose = Loose.make(id)
-		get_parent().add_child(l)
-		l.global_position = global_position + out * 0.35 + Vector3(randf_range(-0.12, 0.12), 0.1 * i, randf_range(-0.12, 0.12))
-		l.rotation = Vector3(randf(), randf(), randf()) * TAU
-		l.linear_velocity = out * randf_range(0.6, 1.4) + Vector3.UP * 1.2
-		l.free_t = 2.4
+	shatter()
 	return true
 
 
-func _bits(at: Vector3, n: int, col: Color, size: float, speed: float) -> void:
-	MeshLib.burst(get_parent(), at, out, n, col, size, speed)
+func shatter() -> void:
+	broken = true
+	_back = RESPAWN
+	_flash = 0.0
+	_vis.visible = false
+	_shape.set_deferred("disabled", true)
+	set_process(true)
+	var c: Color = Game.color_of(id)
+	var mid: Vector3 = global_position + out * 0.2
+	Sfx.play("break_rock", mid, 3.0, 0.05)
+	Sfx.play("break_glass" if Game.ORES[id]["sound"] == "hit_glass" else Game.ORES[id]["sound"], mid, 0.0, 0.05, 0.8)
+	Sfx.play("pop", mid, -2.0)
+	MeshLib.burst(get_parent(), mid, out, 20 if big else 12, c, 0.045, 4.2)
+	MeshLib.burst(get_parent(), mid, out, 8, c.lightened(0.5), 0.024, 5.5, 6.0, 0.6)
+	if big:
+		MeshLib.burst(get_parent(), mid, out, 9, Color(0.27, 0.23, 0.31), 0.085, 2.8)
+	for i: int in 4 if big else 2:
+		var r: float = randf()
+		var tag: String = ("_b" if r < 0.25 else ("_s" if r > 0.85 else "")) if big else ("_s" if r < 0.6 else "")
+		var l: Loose = Loose.make(id + tag)
+		get_parent().add_child(l)
+		l.global_position = global_position + out * 0.34 + Vector3(randf_range(-0.14, 0.14), 0.08 * i, randf_range(-0.14, 0.14))
+		l.rotation = Vector3(randf(), randf(), randf()) * TAU
+		l.linear_velocity = out * randf_range(0.5, 1.1) + Vector3.UP * randf_range(0.6, 1.2) + Vector3(randf_range(-0.35, 0.35), 0, randf_range(-0.35, 0.35))
+		l.angular_velocity = Vector3(randf_range(-3, 3), randf_range(-3, 3), randf_range(-3, 3))
+		l.free_t = 2.2
 
 
 func _process(dt: float) -> void:
+	if _flash > 0.0:
+		if _white == null:
+			_white = MeshLib.material().duplicate()
+			_white.set_shader_parameter("flash", 0.75)
+		_flash -= dt * 14.0
+		_vis.material_override = _white if _flash > 0.0 else null
 	if _shake > 0.0:
-		_shake = maxf(0.0, _shake - dt * 6.0)
-		_vis.position = Vector3(randf() - 0.5, 0, randf() - 0.5) * 0.05 * _shake
+		_shake = maxf(0.0, _shake - dt * 5.5)
+		var k: float = _shake * _shake
+		_vis.position = Vector3(randf() - 0.5, 0, randf() - 0.5) * 0.055 * k
+		_vis.scale = Vector3(1.0 + 0.05 * k, 1.0 - 0.10 * k, 1.0 + 0.05 * k)
 	if broken:
 		_back -= dt
 		if _back <= 0.0:
 			broken = false
-			hp = float(Game.ORES[id]["hp"])
-			_vis.mesh = mesh_for(id, 0)
+			hp = full_hp()
 			_vis.visible = true
 			_shape.disabled = false
-	elif _shake <= 0.0:
+			_grow = 0.0
+			MeshLib.burst(get_parent(), global_position + out * 0.12, out, 10, Color(0.62, 0.55, 0.52), 0.05, 1.6, 2.5, 0.9)
+			MeshLib.burst(get_parent(), global_position + out * 0.16, out, 7, Game.color_of(id), 0.026, 2.4, 5.0, 0.7)
+			Sfx.play("grow", global_position, -3.0)
+	elif _grow < 1.0:   # pops back out of the wall, a little too big at first
+		_grow = minf(1.0, _grow + dt * 1.8)
+		_vis.scale = Vector3.ONE * (1.0 + 2.2 * pow(_grow - 1.0, 3.0) + 1.2 * pow(_grow - 1.0, 2.0))
+	elif _shake <= 0.0 and _flash <= 0.0:
+		_vis.position = Vector3.ZERO
+		_vis.scale = Vector3.ONE
 		set_process(false)

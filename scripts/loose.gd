@@ -1,14 +1,15 @@
 class_name Loose
 extends RigidBody3D
-## A stone or nugget you can pick up. Sits still until something moves it.
+## A stone or a piece of ore you can pick up. Sits still until something moves it.
 
 signal gone
 
 var id: String = "pebble"
+var count: int = 1         ## how many pieces this one stands for (only when you empty a very full backpack)
 var in_hand: bool = false
 var free_t: float = 99.0   ## seconds since you let go of it, so the magnet doesn't snatch it back
 var _clinks: int = 0
-static var _meshes: Dictionary = {}
+static var _grip: PhysicsMaterial
 
 
 static func make(item: String) -> Loose:
@@ -17,51 +18,29 @@ static func make(item: String) -> Loose:
 	return l
 
 
-static func mesh_for(item: String) -> ArrayMesh:
-	if not _meshes.has(item):
-		var c: Color = Game.ITEMS[item]["color"]
-		var m: MeshLib = MeshLib.new()
-		match item:
-			"pebble":
-				m.blob(MeshLib.at(Vector3.ZERO, Vector3(0.095, 0.07, 0.085)), 0.24, 3, MeshLib.matte(c))
-			"smooth":
-				m.gloss(0.35).blob(MeshLib.at(Vector3.ZERO, Vector3(0.10, 0.058, 0.082)), 0.05, 8, MeshLib.matte(c))
-			"geode":
-				m.blob(MeshLib.at(Vector3.ZERO, Vector3(0.095, 0.075, 0.09)), 0.16, 5, MeshLib.matte(Color(0.50, 0.44, 0.50)))
-				m.gloss(1.0)
-				for i: int in 4:
-					var a: float = TAU * i / 4.0
-					m.crystal(Vector3(cos(a) * 0.025, 0.035, sin(a) * 0.025), Vector3(cos(a) * 0.5, 1, sin(a) * 0.5), 0.075, 0.02, MeshLib.glow(c, 0.45))
-			"copper", "gold", "iron":
-				m.gloss(1.0).blob(MeshLib.at(Vector3.ZERO, Vector3(0.062, 0.052, 0.058)), 0.26, 4, MeshLib.glow(c, 0.12))
-				m.blob(MeshLib.at(Vector3(0.035, 0.018, 0.015), Vector3.ONE * 0.034), 0.25, 9, MeshLib.glow(c.lightened(0.12), 0.12), 0)
-				m.blob(MeshLib.at(Vector3(-0.03, 0.01, -0.025), Vector3.ONE * 0.030), 0.25, 2, MeshLib.glow(c.darkened(0.12), 0.1), 0)
-			"amber":
-				m.gloss(0.8).blob(MeshLib.at(Vector3.ZERO, Vector3(0.056, 0.068, 0.052)), 0.12, 6, MeshLib.glow(c, 0.5))
-			_:
-				m.gloss(1.0)
-				m.crystal(Vector3(0, -0.06, 0), Vector3(0.1, 1, 0), 0.14, 0.034, MeshLib.glow(c, 0.5))
-				m.crystal(Vector3(0.012, -0.05, 0.01), Vector3(0.8, 1, 0.4), 0.095, 0.024, MeshLib.glow(c, 0.5))
-				m.crystal(Vector3(-0.012, -0.05, -0.01), Vector3(-0.7, 1, -0.5), 0.085, 0.022, MeshLib.glow(c.lightened(0.15), 0.5))
-		m.ink(0.0045)
-		_meshes[item] = m.mesh()
-	return _meshes[item]
-
-
 func _ready() -> void:
 	add_to_group("loose")
 	collision_layer = 2
 	collision_mask = 1
-	mass = 0.4
+	mass = 0.6
 	continuous_cd = true
+	linear_damp = 0.35
+	angular_damp = 6.0
+	if _grip == null:
+		_grip = PhysicsMaterial.new()
+		_grip.friction = 1.0
+		_grip.rough = true
+		_grip.bounce = 0.0
+	physics_material_override = _grip
 	var mi: MeshInstance3D = MeshInstance3D.new()
-	mi.mesh = mesh_for(id)
+	mi.mesh = Models.get_mesh("loot_" + id)
 	mi.visibility_range_end = 26.0
 	add_child(mi)
 	var cs: CollisionShape3D = CollisionShape3D.new()
-	var s: SphereShape3D = SphereShape3D.new()
-	s.radius = 0.065
+	var s: BoxShape3D = BoxShape3D.new()   # flat sides, so it lies still
+	s.size = (mi.mesh.get_aabb().size * 0.80).max(Vector3.ONE * 0.06)
 	cs.shape = s
+	cs.position = mi.mesh.get_aabb().get_center()
 	add_child(cs)
 	contact_monitor = true
 	max_contacts_reported = 1
@@ -72,11 +51,16 @@ func _ready() -> void:
 func _clink(_o: Node) -> void:
 	if _clinks < 3 and linear_velocity.length() > 0.7:
 		_clinks += 1
-		Sfx.play("rattle", global_position, -9.0, 0.2)
+		Sfx.play("clack", global_position, clampf(linear_velocity.length() * 2.0 - 14.0, -14.0, -3.0), 0.2)
 
 
 func _physics_process(dt: float) -> void:
 	free_t += dt
+	if not freeze and get_contact_count() > 0:   # on the ground: come to rest quickly
+		linear_velocity *= exp(-5.0 * dt)
+		angular_velocity *= exp(-9.0 * dt)
+	if global_position.y < -110.0:
+		collect()
 
 
 static func nearest(tree: SceneTree, p: Vector3, reach: float) -> Loose:
@@ -95,6 +79,7 @@ func take() -> void:
 	set_physics_process(true)
 	in_hand = true
 	freeze = true
+	_layer(Models.HANDS)
 
 
 func let_go(v: Vector3) -> void:
@@ -103,6 +88,11 @@ func let_go(v: Vector3) -> void:
 	linear_velocity = v
 	free_t = 0.0
 	_clinks = 0
+	_layer(1)
+
+
+func _layer(n: int) -> void:
+	(get_child(0) as MeshInstance3D).layers = n
 
 
 func collect() -> void:

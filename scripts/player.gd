@@ -13,7 +13,7 @@ var paws: Array[Paw] = []
 var lamp: SpotLight3D
 var velocity: Vector3 = Vector3.ZERO
 var on_ground: bool = false
-var spawn: Vector3 = Vector3(0, -2.0, 2.5)
+var spawn: Vector3 = Vector3(0, -2.0, 3.6)
 var flat: bool = false      ## true = no headset, keyboard and mouse
 var frozen: bool = false    ## true = pictures: nothing moves
 var scripted: bool = false  ## true = tests drive the paws
@@ -29,10 +29,11 @@ var _home_t: float = 0.0
 var _fade: MeshInstance3D
 var _fade_mat: StandardMaterial3D
 var _fade_a: float = 1.0
-var pouch: Pouch
 var world: World
+var yaw: float = 0.0                ## which way your body faces
 var in_water: bool = false
 var _powered: bool = false          # true while sliding on speed your hands made
+var _push_t: float = 9.0            # seconds since your last push
 var _wind: float = 0.0
 var _magnet_t: float = 0.0
 var _splash_t: float = 0.0
@@ -81,10 +82,8 @@ func _ready() -> void:
 	lamp.spot_angle = 52.0
 	lamp.spot_attenuation = 0.8
 	lamp.light_color = Color(1.0, 0.94, 0.82)
+	lamp.light_cull_mask = 0xFFFFF & ~Models.HANDS   # your own hands are too close to it, they would glow
 	cam.add_child(lamp)
-	pouch = Pouch.new()
-	add_child(pouch)
-	pouch.setup(self)
 	_build_fade()
 	_build_leaf()
 	Game.changed.connect(_refresh)
@@ -116,7 +115,6 @@ func enter_flat() -> void:
 	flat = true
 	for p: Paw in paws:
 		p.visible = false
-	pouch.visible = false
 	_hud = Label.new()
 	_hud.position = Vector2(18, 14)
 	_hud.add_theme_font_size_override("font_size", 20)
@@ -142,11 +140,63 @@ func _process(dt: float) -> void:
 		_flat_move(dt)
 	else:
 		_vr_move(dt)
-	pouch.step(dt)
+	_carry_all(dt)
 	_magnet(dt)
 	_late(dt)
 	if body.global_position.y < -95.0:
 		go_home()
+
+
+## Hands, belt and back: whatever you carry follows after you have moved.
+func _carry_all(dt: float) -> void:
+	var f: Vector3 = -cam.global_basis.z
+	if absf(f.y) > 0.8:
+		f = cam.global_basis.y * (-1.0 if f.y > 0.0 else 1.0)
+	yaw = lerp_angle(yaw, atan2(-f.x, -f.z), 1.0 - exp(-5.0 * dt))
+	for p: Paw in paws:
+		p.carry(dt)
+	for n: Node in get_tree().get_nodes_in_group("gear"):
+		var g: Gear = n
+		if g.state != Gear.LOOSE:
+			g.player = self
+			g.follow(dt)
+	if not flat:
+		for p: Paw in paws:
+			p.swing(dt)
+			p.grip_edge = false
+			p.trigger_edge = false
+
+
+## Is p behind your head or shoulders? That is where your backpack hangs.
+func is_behind(p: Vector3, depth: float = 0.05) -> bool:
+	var l: Vector3 = Basis(Vector3.UP, -yaw) * (p - head_pos())
+	return l.z > depth and absf(l.x) < 0.42 and l.y > -0.46 and l.y < 0.28
+
+
+func belt(i: int) -> Gear:
+	for n: Node in get_tree().get_nodes_in_group("gear"):
+		var g: Gear = n
+		if g.state == Gear.BELT and g.side == i and not g.is_queued_for_deletion():
+			return g
+	return null
+
+
+func belt_pos(i: int) -> Vector3:
+	return head_pos() + Basis(Vector3.UP, yaw) * Gear.BELT_AT[i]
+
+
+func ground_sound(p: Vector3) -> String:
+	return world.ground_sound(p) if world else "step_rock"
+
+
+## An explosion throws you.
+func shove(at: Vector3, reach: float) -> void:
+	var d: Vector3 = head_pos() - at
+	if d.length() < reach * 1.2:
+		velocity += (d.normalized() + Vector3.UP * 0.6) * 9.0 * (1.0 - d.length() / (reach * 1.2))
+		_powered = true
+		_push_t = 0.0
+		on_ground = false
 
 
 # --- VR ---------------------------------------------------------------
@@ -213,45 +263,41 @@ func _vr_move(dt: float) -> void:
 	else:
 		if _contact:
 			_launch(_best_push())
-		if on_ground and not _powered and lift.length() < 0.001 and velocity.length() < 0.01 and body.move_and_collide(Vector3.DOWN * 0.03, true, 0.002) != null:
+		if on_ground and not _powered and not in_water and not _is_hooked() and lift.length() < 0.001 and velocity.length() < 0.01 and body.move_and_collide(Vector3.DOWN * 0.03, true, 0.002) != null:
 			velocity = Vector3.ZERO   # sitting still: really still, even on a slope
 		else:
 			_fly(dt)
 			origin.global_position += _slide(velocity * dt + lift, true)
-	for p: Paw in paws:
-		p.swing(dt)
-		p.grip_edge = false
-		p.trigger_edge = false
 
 
 ## Everything that happens while no hand is holding you.
 func _fly(dt: float) -> void:
+	_push_t += dt
 	var before: float = Vector2(velocity.x, velocity.z).length()
 	var level: float = world.water_level(body.global_position) if world else -INF
-	var deep: float = clampf((level - (body.global_position.y - 0.42)) / 0.50, 0.0, 1.0)
+	var deep: float = clampf((level - (body.global_position.y - 0.42)) / 0.60, 0.0, 1.0)
 	if (deep > 0.25) != in_water:
 		in_water = deep > 0.25
 		if absf(velocity.y) > 1.2 and _splash_t <= 0.0:
 			_splash_t = 0.5
 			var at: Vector3 = Vector3(body.global_position.x, level, body.global_position.z)
 			Sfx.play("splash", at, clampf(absf(velocity.y) - 6.0, -8.0, 2.0))
-			MeshLib.burst(get_parent(), at, Vector3.UP, 18, Color(0.80, 0.97, 1.0), 0.05, 1.5 + absf(velocity.y) * 0.45, 9.0, 0.8)
+			MeshLib.burst(get_parent(), at, Vector3.UP, 22, Color(0.80, 0.97, 1.0), 0.05, 1.5 + absf(velocity.y) * 0.45, 9.0, 0.8)
+		if in_water and velocity.y < 0.0:
+			velocity.y *= 0.5   # water catches you
 	_splash_t -= dt
 	gliding = false
-	velocity.y -= Game.t("gravity") * dt * (1.0 - 1.55 * deep)
+	# in water you weigh nothing: it never pushes you up and never pulls you down
+	velocity.y -= Game.t("gravity") * dt * (1.0 - clampf(deep / 0.55, 0.0, 1.0)) * _hooked(dt)
 	if deep > 0.0:
-		velocity *= exp(-1.7 * deep * dt)
-		for p: Paw in paws:   # swim: pull the water back and you go forward
-			if p.pos.y < level and p.state != Paw.GRAB and p.speed > 0.4:
-				velocity += -p.hand_vel.limit_length(4.0) * minf(p.speed, 2.5) * 1.9 * dt
-				if p.speed > 1.5 and _splash_t <= 0.0:
-					_splash_t = 0.45
-					Sfx.play("paddle", p.pos, -5.0)
-		velocity = velocity.limit_length(5.5 if deep > 0.6 else 22.0)
+		_swim(dt, level, deep)
 	elif not on_ground:
 		_steer(dt)
+	if world and world.lava_level(body.global_position) > body.global_position.y - 0.50:
+		_bounce()
 	if on_ground:
-		var f: float = exp(-Game.t("friction") * dt)
+		# right after a push you keep your speed, otherwise your feet hold: no sliding about
+		var f: float = exp(-(Game.t("friction") if _push_t < 0.40 else 16.0) * dt)
 		velocity.x *= f
 		velocity.z *= f
 		var now: float = Vector2(velocity.x, velocity.z).length()
@@ -259,6 +305,67 @@ func _fly(dt: float) -> void:
 			velocity.x *= before / now
 			velocity.z *= before / now
 	velocity = velocity.limit_length(22.0)
+
+
+## Zero-gravity swimming. Open hands paddle; a closed fist holds on to the water, so you can pull yourself exactly where you want.
+func _swim(dt: float, level: float, deep: float) -> void:
+	velocity *= exp(-(0.75 + 0.24 * velocity.length()) * deep * dt)
+	var look: Vector3 = -cam.global_basis.z
+	var pull: Vector3 = Vector3.ZERO
+	var fists: int = 0
+	for p: Paw in paws:
+		if p.pos.y > level or p.state == Paw.GRAB:
+			continue
+		if p.grip and p.held == null and (p.gear == null or p.gear.locked):
+			pull -= p.hand_vel.limit_length(5.0)
+			fists += 1
+		elif p.speed > 0.4:
+			var push: Vector3 = -p.hand_vel.limit_length(4.0)
+			var k: float = 1.0 if push.dot(look) > -0.2 else 0.15   # bringing your hand forward again costs nothing
+			velocity += push * minf(p.speed, 2.5) * 2.1 * k * dt
+		if p.speed > 1.4 and _splash_t <= 0.0:
+			_splash_t = 0.40
+			Sfx.play("paddle", p.pos, -4.0)
+			MeshLib.burst(get_parent(), p.pos, Vector3.UP, 5, Color(0.80, 0.97, 1.0), 0.022, 0.8, -1.2, 0.9)
+	if fists > 0 and pull.length() > 0.25:
+		velocity = velocity.lerp(pull / fists * 1.15, 1.0 - exp(-13.0 * dt))
+	velocity = velocity.limit_length(6.5 if deep > 0.6 else 22.0)
+
+
+func _is_hooked() -> bool:
+	for p: Paw in paws:
+		if p.gear != null and p.gear.kind == "hook" and p.gear.hook_state == 2:
+			return true
+	return false
+
+
+## Reeled in by the hookshot. Gives back how much gravity is left.
+func _hooked(dt: float) -> float:
+	for p: Paw in paws:
+		if p.gear != null and p.gear.kind == "hook" and p.gear.hook_state == 2:
+			var d: Vector3 = p.gear.hook_at - p.pos
+			if d.length() < 0.8:
+				velocity *= exp(-14.0 * dt)
+			else:
+				velocity = velocity.lerp(d.normalized() * 13.0, 1.0 - exp(-5.0 * dt))
+				_powered = true
+				_push_t = 0.0
+			return 0.0
+	return 1.0
+
+
+## Lava is bouncy here. Nobody gets hurt in Molehaul.
+func _bounce() -> void:
+	if velocity.y > 2.0:
+		return
+	velocity.y = clampf(absf(velocity.y) * 0.9, 7.0, 11.0)
+	on_ground = false
+	_powered = true
+	_push_t = 0.0
+	Sfx.play("boing", body.global_position, 0.0)
+	MeshLib.burst(get_parent(), body.global_position + Vector3.DOWN * 0.45, Vector3.UP, 18, Color(1.0, 0.55, 0.12), 0.06, 4.0, 8.0, 0.8)
+	for p: Paw in paws:
+		p.buzz(0.8, 0.12)
 
 
 ## In the air your path bends gently towards where you look. It never adds speed.
@@ -273,7 +380,8 @@ func _steer(dt: float) -> void:
 	var l: Paw = paws[0]
 	var r: Paw = paws[1]
 	var wide: bool = Vector2(l.pos.x - r.pos.x, l.pos.z - r.pos.z).length() > 0.85
-	if Game.level("glider") > 0 and l.grip and r.grip and wide and velocity.y < 0.5 and l.state == Paw.FREE and r.state == Paw.FREE and l.held == null and r.held == null and l.bag == null and r.bag == null:
+	var free: bool = l.state == Paw.FREE and r.state == Paw.FREE and l.held == null and r.held == null and (l.gear == null or l.gear.locked) and (r.gear == null or r.gear.locked)
+	if Game.up("glider") > 0 and l.grip and r.grip and wide and velocity.y < 0.5 and free:
 		gliding = true
 		velocity.y = move_toward(velocity.y, -1.5, 20.0 * dt)
 		flat_v = flat_v.move_toward(look * maxf(5.5, speed * 0.995), 6.0 * dt)
@@ -284,26 +392,24 @@ func _steer(dt: float) -> void:
 	velocity.z = flat_v.z
 
 
-func _magnet(dt: float) -> void:
-	var lv: int = Game.level("magnet")
-	_magnet_t -= dt
-	if lv == 0 or Game.is_full() or pouch.holder != null:
+func _magnet(_dt: float) -> void:
+	var lv: int = Game.up("magnet")
+	if lv == 0 or Game.worn == null or Game.worn.room() <= 0:
 		return
-	var reach: float = 2.2 if lv == 1 else 4.0
-	var to: Vector3 = pouch.global_position
+	var reach: float = 2.2 if lv == 1 else 4.5
+	var to: Vector3 = head_pos() + Vector3.DOWN * 0.25
 	for n: Node in get_tree().get_nodes_in_group("loose"):
 		var l: Loose = n
 		if l.in_hand or l.freeze or l.free_t < 3.0:
 			continue
 		var d: float = l.global_position.distance_to(to)
-		if d < 0.35:
-			if Game.pocket(l.id):
+		if d < 0.40:
+			if Game.worn.put_in(l.id, l.count) == 0:
 				l.collect()
-				pouch.added()
-				Sfx.play("pocket", to, -3.0, 0.15)
+				Sfx.play("pocket", to, -4.0, 0.12)
 				return
 		elif d < reach:
-			l.linear_velocity = l.linear_velocity.lerp((to - l.global_position).normalized() * 5.5, 1.0 - exp(-7.0 * dt))
+			l.linear_velocity = l.linear_velocity.lerp((to - l.global_position).normalized() * 5.5, 1.0 - exp(-7.0 * _dt))
 
 
 func _recent(n: int) -> Vector3:
@@ -337,8 +443,9 @@ func _launch(v: Vector3) -> void:
 		velocity = Vector3.ZERO
 		return
 	_powered = true
+	_push_t = 0.0
 	var spring: float = Game.spring()
-	if _grab_launch and Game.level("claws") > 0:
+	if _grab_launch and Game.up("claws") > 0:
 		spring *= 1.25
 	velocity = v * Game.t("jump") * spring
 	# quick pushes while running add to the speed you already had
@@ -408,16 +515,14 @@ func _read_input(dt: float) -> void:
 func turn(angle: float) -> void:
 	var pivot: Vector3 = cam.global_position
 	origin.global_transform = Transform3D(Basis(Vector3.UP, angle), pivot) * Transform3D(Basis.IDENTITY, -pivot) * origin.global_transform
+	yaw += angle
 	for p: Paw in paws:
 		p.reset()
 
 
 func _on_button(b: String, i: int) -> void:
 	if b == "ax_button":
-		var other: Paw = paws[1 - i]
-		if other.pick_out:
-			other.pick_out = false
-		paws[i].toggle_pick()
+		paws[i].quick()
 
 
 # --- keyboard and mouse preview -----------------------------------------
@@ -463,19 +568,37 @@ func _unhandled_input(e: InputEvent) -> void:
 
 
 func flat_tip() -> void:
-	pouch.global_transform = Transform3D(Basis(Vector3.RIGHT, PI), cam.global_position - cam.global_basis.z * 1.1 + Vector3.DOWN * 0.1)
-	for i: int in Game.pouch.size():
-		pouch.spill(Vector3.DOWN)
+	var b: Gear = Game.worn
+	if b == null:
+		return
+	for i: int in 60:
+		if b.stuff.is_empty():
+			break
+		var got: Array = b.take_out(maxi(1, ceili(b.count() / 45.0)))
+		var l: Loose = Loose.make(got[0])
+		l.count = got[1]
+		get_parent().add_child(l)
+		l.global_position = cam.global_position - cam.global_basis.z * 1.1 + Vector3.DOWN * 0.1
 		await get_tree().create_timer(0.06).timeout
+
+
+func best_pick() -> Gear:
+	var best: Gear = null
+	for n: Node in get_tree().get_nodes_in_group("gear"):
+		var g: Gear = n
+		if g.kind == "pick" and g.state != Gear.LOOSE and (best == null or int(g.info["tier"]) > int(best.info["tier"])):
+			best = g
+	return best
 
 
 func flat_mine() -> void:
 	var fwd: Vector3 = -cam.global_basis.z
+	var pick: Gear = best_pick()
 	for i: int in 9:
 		var p: Vector3 = cam.global_position + fwd * (0.4 + 0.25 * i)
 		var ore: Ore = Ore.touching(get_tree(), p, 0.25)
 		if ore != null:
-			ore.hit(1.0, p)
+			ore.hit(float(pick.info["damage"]) if pick else 0.0, int(pick.info["tier"]) if pick else 0, p)
 			return
 
 
@@ -485,14 +608,23 @@ func flat_use() -> void:
 	var score: float = 0.965
 	for b: Node in get_tree().get_nodes_in_group("push_buttons"):
 		var d: Vector3 = (b as PushButton).global_position - cam.global_position
-		if d.length() < 3.2 and d.normalized().dot(fwd) > score:
+		if d.length() < 3.2 and d.normalized().dot(fwd) > score and (b as PushButton).is_visible_in_tree():
 			score = d.normalized().dot(fwd)
 			best = b
 	if best != null:
 		best.press()
 		return
-	var it: Loose = Loose.nearest(get_tree(), cam.global_position + fwd * 1.0 + Vector3.DOWN * 0.4, 1.3)
-	if it != null and Game.pocket(it.id):
+	var at: Vector3 = cam.global_position + fwd * 1.0 + Vector3.DOWN * 0.4
+	var g: Gear = Gear.nearest(get_tree(), at, 1.0)
+	if g != null and g.state == Gear.LOOSE:
+		g.player = self
+		if g.kind == "bag" and Game.worn == null:
+			g.to_back()
+		elif g.kind != "bag" and (belt(0) == null or belt(1) == null):
+			g.to_belt(0 if belt(0) == null else 1)
+		return
+	var it: Loose = Loose.nearest(get_tree(), at, 1.3)
+	if it != null and Game.worn != null and Game.worn.put_in(it.id, it.count) == 0:
 		Sfx.play("pocket", it.global_position)
 		it.collect()
 
@@ -517,33 +649,24 @@ func _build_fade() -> void:
 
 ## The leaf glider: a big leaf that opens between your hands.
 func _build_leaf() -> void:
-	var m: MeshLib = MeshLib.new()
-	var g: Color = MeshLib.matte(Color(0.42, 0.74, 0.32))
-	for i: int in 6:
-		for s: float in [-1.0, 1.0]:
-			var x0: float = i / 6.0
-			var x1: float = (i + 1) / 6.0
-			var w0: float = 0.42 * sin(PI * (0.12 + 0.84 * x0))
-			var w1: float = 0.42 * sin(PI * (0.12 + 0.84 * x1))
-			var y0: float = 0.16 * sin(PI * x0)
-			var y1: float = 0.16 * sin(PI * x1)
-			for up: float in [-1.0, 1.0]:
-				m.quad(Vector3(x0 - 0.5, y0, 0), Vector3(x1 - 0.5, y1, 0), Vector3(x1 - 0.5, y1 - 0.07, s * w1), Vector3(x0 - 0.5, y0 - 0.07, s * w0), Vector3(0, -9.0 * up, 0), g if up > 0.0 else g.darkened(0.2))
-	m.tube(Vector3(-0.5, 0.0, 0), Vector3(0, 0.16, 0), 0.014, 0.017, 5, MeshLib.matte(Color(0.72, 0.84, 0.46)))
-	m.tube(Vector3(0, 0.16, 0), Vector3(0.5, 0.0, 0), 0.017, 0.012, 5, MeshLib.matte(Color(0.72, 0.84, 0.46)))
-	_leaf = m.node()
+	_leaf = Models.node("leaf")
 	_leaf.top_level = true
 	_leaf.visible = false
 	add_child(_leaf)
 
 
 func _refresh() -> void:
-	var lv: int = Game.level("lamp")
+	var lv: int = Game.up("lamp")
 	lamp.light_energy = [1.0, 1.9, 3.0][lv]
 	lamp.spot_range = [12.0, 20.0, 32.0][lv]
 	lamp.spot_angle = [48.0, 54.0, 64.0][lv]
+	var bag: String = "%d/%d" % [Game.worn.count(), Game.worn.slots()] if Game.worn != null else "no bag"
+	paws[0].watch.text = "BAG\n" + bag
+	paws[0].watch.modulate = Color(1.0, 0.62, 0.35) if Game.worn != null and Game.worn.room() <= 0 else Color(1, 0.96, 0.86)
+	paws[1].watch.text = "COINS\n%d" % Game.coins
 	if _hud:
-		_hud.text = "%d shinies   pouch %d/%d   %s\nPreview mode (no headset): WASD, Space climb, E pick up / press, click mine, Q tip pouch, H home" % [Game.coins, Game.pouch.size(), Game.slots(), Game.PICKS[Game.level("pick")]["name"]]
+		var pick: Gear = best_pick()
+		_hud.text = "%d coins   level %d   bag %s   %s\nPreview mode (no headset): WASD, Space climb, E pick up / press, click mine, Q empty the bag, H home" % [Game.coins, Game.level, bag, pick.info["name"] if pick else "no pickaxe"]
 
 
 func _late(dt: float) -> void:

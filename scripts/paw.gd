@@ -32,9 +32,8 @@ var normal: Vector3 = Vector3.UP
 var push: Vector3 = Vector3.ZERO     ## how far this paw wants to move the body
 var speed: float = 0.0               ## how fast you are moving this hand, m/s
 var hand_vel: Vector3 = Vector3.ZERO ## the hand's movement relative to your body
-var held: Loose = null
-var bag: Pouch = null            ## the mining pouch, when this hand holds it
-var pick_out: bool = false
+var held: Loose = null               ## a stone or piece of ore in this hand
+var gear: Gear = null                ## a tool or backpack in this hand
 
 var touching: bool:
 	get: return state == TOUCH
@@ -53,15 +52,16 @@ var _hit_cool: float = 0.0
 var _tink_cool: float = 0.0
 var _touch_cool: float = 0.0
 var _shape: SphereShape3D = SphereShape3D.new()
-var _pick: Node3D
-var _pick_xf: Transform3D = Transform3D.IDENTITY
-var _pick_level: int = -1
 var _hand: HandModel
+var watch: Label3D
 var _say: Label3D
 var fake: Dictionary = {}            ## tests and pictures can press buttons here
 var _say_t: float = 0.0
 var _sign: String = ""
 var _sign_t: float = 0.0
+var _behind: bool = false
+var _spin: Vector3 = Vector3.ZERO
+var _last_basis: Basis = Basis.IDENTITY
 
 
 func setup(p: Node3D, c: XRController3D, is_left: bool) -> void:
@@ -73,7 +73,8 @@ func setup(p: Node3D, c: XRController3D, is_left: bool) -> void:
 	_hand = HandModel.new()
 	_hand.build(is_left)
 	add_child(_hand)
-	_say = MeshLib.text("", 0.03, Color(1, 0.85, 0.4))
+	watch = _hand.watch
+	_say = MeshLib.text("", 0.036, Color(1, 0.85, 0.4))
 	_say.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_say.no_depth_test = true
 	_say.visible = false
@@ -142,7 +143,7 @@ func _rock(p: Vector3, extra: float) -> Dictionary:
 
 ## You can grip walls, roofs and ledges, but not the ground you stand on.
 func _can_grab() -> bool:
-	if held != null or bag != null:
+	if held != null or (gear != null and not gear.locked):
 		return false
 	var r: Dictionary = _rock(pos, GRAB_REACH)
 	if r.is_empty():
@@ -161,6 +162,8 @@ func solve(dt: float) -> void:
 	_touch_cool -= dt
 	_glide_t += dt
 	_since_grip = 0.0 if grip_edge else _since_grip + dt
+	if grip_edge and _thing_near():
+		_since_grip = 9.0   # reaching for a tool or stone on a ledge takes the thing, not the ledge
 
 	if state == GRAB:
 		if grip and pos.distance_to(to) < BREAK_DIST * 1.6 and not _rock(pos, GRAB_REACH + 0.08).is_empty():
@@ -171,7 +174,7 @@ func solve(dt: float) -> void:
 		state = GRAB
 		_since_grip = 9.0
 		push = pos - to
-		Sfx.play("grab", pos, -4.0)
+		Sfx.play("grab", pos, -3.0)
 		buzz(0.5, 0.05)
 		return
 
@@ -197,8 +200,8 @@ func solve(dt: float) -> void:
 			state = FREE
 		return
 	normal = r[2]
-	if (pick_out or bag != null) and normal.y < FLOOR_Y:
-		return   # the hand with the pickaxe or pouch never catches on walls, so you can swing freely
+	if gear != null and normal.y < FLOOR_Y:
+		return   # the hand with a tool or backpack never catches on walls, so you can swing freely
 	if state == GLIDE:
 		# still brushing along after a push: only catch again if you clearly push again
 		if _glide_t < 0.10 or hand_vel.dot(-normal) < 0.9:
@@ -212,7 +215,7 @@ func solve(dt: float) -> void:
 	if _touch_cool <= 0.0:
 		_touch_cool = 0.12
 		var hard: float = clampf(speed / 4.0, 0.1, 1.0)
-		Sfx.play("tap", pos, linear_to_db(hard) - 3.0)
+		Sfx.play(player.ground_sound(pos), pos, linear_to_db(hard) - 2.0, 0.10)
 		buzz(0.15 + 0.5 * hard, 0.03)
 
 
@@ -227,12 +230,23 @@ func buzz(amp: float, secs: float) -> void:
 	ctrl.trigger_haptic_pulse("haptic", 0.0, amp, secs, 0.0)
 
 
+## Where the hand is drawn: free hands follow the controller exactly, planted ones stay on the rock.
+func shown() -> Vector3:
+	var to: Vector3 = target()
+	return to if state == FREE and pos.distance_to(to) < 0.25 else pos
+
+
 func hand_xf() -> Transform3D:
-	return Transform3D(ctrl.global_basis.orthonormalized(), pos)
+	return Transform3D(ctrl.global_basis.orthonormalized(), shown())
 
 
 func palm() -> Vector3:
 	return hand_xf() * Vector3(0.012 if left else -0.012, -0.03, -0.012)
+
+
+func say(s: String, secs: float = 1.1) -> void:
+	_say.text = s
+	_say_t = secs
 
 
 # --- things you hold ------------------------------------------------------
@@ -240,114 +254,190 @@ func palm() -> Vector3:
 func handle_items(dt: float) -> void:
 	world_vel = world_vel.lerp((pos - _last_pos) / dt, 0.4)
 	_last_pos = pos
+	var turned: Basis = ctrl.global_basis.orthonormalized() * _last_basis.inverse()
+	_spin = _spin.lerp(turned.get_rotation_quaternion().get_axis() * turned.get_rotation_quaternion().get_angle() / dt if turned.get_rotation_quaternion().get_angle() > 0.001 else Vector3.ZERO, 0.4)
+	_last_basis = ctrl.global_basis.orthonormalized()
 	if held != null and not is_instance_valid(held):
 		held = null
-	if bag != null and not grip:
-		bag.let_go()
-		bag = null
-	if grip_edge and held == null and bag == null and state != GRAB:
-		if other != null and other.pick_out and not pick_out and other.handle_dist(palm()) < 0.13:
-			_take_pick_from(other)
-		else:
-			var it: Loose = Loose.nearest(get_tree(), palm(), 0.2)
-			if it != null and not it.in_hand:
-				held = it
-				it.take()
-				# keep the exact angle you picked it up at; only its position snaps into your palm
-				_held_xf = hand_xf().affine_inverse() * it.global_transform
-				Sfx.play("click", pos, -6.0)
-				buzz(0.4, 0.04)
-			elif not pick_out and player.pouch.can_grab(palm()) and speed < 2.5:
-				bag = player.pouch
-				bag.grab(self)
-	if trigger_edge and bag == null:
-		var it2: Loose = held if held != null else Loose.nearest(get_tree(), pos, 0.38)
-		if it2 != null and (it2 == held or not it2.in_hand):
-			_sign_t = -0.6
-			if Game.pocket(it2.id):
-				held = null
-				it2.collect()
-				player.pouch.added()
-				Sfx.play("pocket", pos)
-				buzz(0.5, 0.05)
-			else:
-				player.pouch.bounce_full()
-				buzz(0.8, 0.12)
-	if held != null:
+	var behind: bool = player.is_behind(pos)
+	if behind and not _behind and state == FREE and speed < 4.0 and ((gear != null and gear.kind == "bag") or (gear == null and held == null and Game.worn != null)):
+		buzz(0.25, 0.03)   # a little tick: your backpack is right here
+	_behind = behind
+	if gear != null and not gear.locked and not grip:
+		_let_go_of_gear()
+	if grip_edge and held == null and gear == null and state != GRAB:
+		_pick_up()
+	if trigger_edge:
+		if gear != null and gear.kind in ["boom", "hook", "drill"]:
+			gear.use_start()
+		elif gear == null or gear.kind != "bag":
+			_pocket()
+	elif gear != null and not trigger and gear.kind == "hook":
+		gear.use_end()
+	if held != null and not grip:
+		_let_go_of_stone()
+
+
+func _thing_near() -> bool:
+	if held != null or gear != null:
+		return false
+	if _bag_behind():
+		return true
+	var g: Gear = Gear.nearest(get_tree(), palm(), 0.16)
+	return g != null or Loose.nearest(get_tree(), palm(), 0.20) != null
+
+
+## Is this hand reaching for the backpack? Not while you hang on a wall, and not if there is rock to hold on to right there.
+func _bag_behind() -> bool:
+	return Game.worn != null and player.is_behind(pos) and other.state != GRAB and (player.is_behind(pos, 0.15) or _rock(pos, GRAB_REACH).is_empty())
+
+
+## Grip picks up whatever is closest: your backpack over your shoulder, a tool, or a stone.
+func _pick_up() -> void:
+	if speed > 3.5:
+		return
+	if _bag_behind():
+		Game.worn.hold(self, false)
+		return
+	var it: Loose = Loose.nearest(get_tree(), palm(), 0.20)
+	var g: Gear = Gear.nearest(get_tree(), palm(), 0.16)
+	if g != null and g.state == Gear.HAND and g.paw == self:
+		g = null
+	if it != null and not it.in_hand and (g == null or it.global_position.distance_to(palm()) < g.dist(palm()) + 0.06):
+		held = it
+		it.take()
+		# keep the exact angle you picked it up at; only its position snaps into your palm
+		_held_xf = hand_xf().affine_inverse() * it.global_transform
+		Sfx.play("grab_stone", pos, -5.0)
+		buzz(0.4, 0.04)
+	elif g != null:
+		g.hold(self, false)
+
+
+func _let_go_of_gear() -> void:
+	var g: Gear = gear
+	if g.kind == "bag" and _behind and Game.worn == null:
+		g.to_back()
+		buzz(0.6, 0.08)
+		return
+	if g.kind != "bag" and world_vel.length() < 2.0:   # letting go of a tool at your hip hangs it there
+		for i: int in 2:
+			if player.belt(i) == null and player.belt_pos(i).distance_to(pos) < 0.17:
+				g.to_belt(i)
+				buzz(0.4, 0.05)
+				return
+	g.drop(world_vel.limit_length(14.0) * 1.05, _spin.limit_length(18.0))
+	if world_vel.length() > 3.0:
+		Sfx.play("whoosh", pos, -8.0)
+
+
+func _let_go_of_stone() -> void:
+	var into: Gear = Gear.bag_near(get_tree(), held.global_position, 0.26, self)
+	if into == null and _behind and Game.worn != null:   # dropped over your shoulder
+		into = Game.worn
+	if into != null and world_vel.length() < 3.5 and into.put_in(held.id, held.count) == 0:
+		held.collect()
+		Sfx.play("pocket", pos, -2.0)
+		buzz(0.5, 0.05)
+	else:
+		held.let_go(world_vel.limit_length(14.0))
+	held = null
+
+
+## Trigger: straight into your backpack.
+func _pocket() -> void:
+	var it: Loose = held if held != null else Loose.nearest(get_tree(), palm(), 0.38)
+	if it == null or (it != held and it.in_hand):
+		return
+	_sign_t = -0.6
+	var into: Gear = Game.worn
+	if into == null and other != null and other.gear != null and other.gear.kind == "bag":
+		into = other.gear
+	if into == null:
+		into = Gear.bag_near(get_tree(), pos, 0.9)
+	if into == null:
+		say("No backpack!")
+		Sfx.play("no", pos, -4.0)
+		buzz(0.8, 0.12)
+	elif into.put_in(it.id, it.count) == 0:
+		held = null
+		it.collect()
+		Sfx.play("pocket", pos, -2.0)
+		buzz(0.5, 0.05)
+		if into.room() == 0:
+			say("Full!")
+	else:
+		into.full_bounce()
+		say("Full!")
+		Sfx.play("no", pos, -4.0)
+		buzz(0.8, 0.12)
+
+
+## Everything in the hand follows it. Runs after your body has moved, so nothing lags behind.
+func carry(dt: float) -> void:
+	if held != null and is_instance_valid(held):
 		var goal: Vector3 = Vector3(0.05 if left else -0.05, -0.035, -0.012)
 		_held_xf.origin = _held_xf.origin.lerp(goal, 1.0 - exp(-25.0 * dt))
 		held.global_transform = hand_xf() * _held_xf
-		if not grip:
-			# letting go right over the pouch drops it in
-			if held.global_position.distance_to(player.pouch.mouth()) < 0.17 * player.pouch.size() and world_vel.length() < 2.5 and Game.pocket(held.id):
-				held.collect()
-				player.pouch.added()
-				Sfx.play("pocket", pos)
+
+
+## A or X: puts the tool in this hand on your belt, or takes one out. A tool taken out this way stays in your hand by itself.
+func quick() -> void:
+	if gear != null:
+		if gear.kind == "bag":
+			if Game.worn == null:
+				gear.to_back()
+				buzz(0.6, 0.08)
 			else:
-				held.let_go(world_vel.limit_length(14.0))
-			held = null
-
-
-func toggle_pick() -> void:
-	if Game.level("pick") == 0:
-		Sfx.play("no", pos)
+				Sfx.play("no", pos, -6.0)
+			return
+		var s: int = 0 if left else 1
+		for i: int in [s, 1 - s]:
+			if player.belt(i) == null:
+				gear.to_belt(i)
+				buzz(0.4, 0.05)
+				return
+		say("Belt is full!")
+		Sfx.play("no", pos, -6.0)
 		return
-	if bag != null:
+	if held != null:
 		return
-	pick_out = not pick_out
-	_pick_xf = Transform3D.IDENTITY
-	Sfx.play("click", pos)
-	buzz(0.3, 0.04)
-
-
-## How far p is from this hand's pickaxe handle.
-func handle_dist(p: Vector3) -> float:
-	if _pick == null or not pick_out:
-		return 9.0
-	var l: Vector3 = _pick.global_transform.affine_inverse() * p
-	return Vector3(l.x, l.y, l.z - clampf(l.z, -0.42, 0.12)).length()
-
-
-## Passing the pickaxe to the other hand keeps the angle you grab it at.
-func _take_pick_from(o: Paw) -> void:
-	var xf: Transform3D = o._pick.global_transform
-	var along: float = clampf((xf.affine_inverse() * palm()).z, -0.36, 0.10)
-	xf.origin += palm() - xf * Vector3(0, 0, along)   # slide the handle into the palm
-	_pick_xf = hand_xf().affine_inverse() * xf
-	o.pick_out = false
-	pick_out = true
-	Sfx.play("click", pos)
-	buzz(0.5, 0.05)
+	var from: Gear = player.belt(0 if left else 1)
+	if from == null:
+		from = player.belt(1 if left else 0)
+	if from == null and other.gear != null and other.gear.kind != "bag":
+		from = other.gear   # hand it over
+	if from == null:
+		Sfx.play("no", pos, -8.0)
+		return
+	from.hold(self, true)
 
 
 ## Pickaxe hits count when the tip is moving fast enough and is close to an ore.
 func swing(dt: float) -> void:
 	_hit_cool -= dt
 	_tink_cool -= dt
-	if Game.level("pick") != _pick_level:
-		_rebuild_pick()
-	_pick.visible = pick_out and held == null
-	if not _pick.visible:
+	if gear == null or gear.kind != "pick":
 		return
-	_pick.transform = _pick_xf
-	var world: Transform3D = hand_xf() * _pick_xf
 	for i: int in 2:
-		var tip: Vector3 = world * Vector3(0, 0.27 if i == 0 else -0.27, -0.46)
+		var tip: Vector3 = gear.global_transform * Vector3(0, 0.27 if i == 0 else -0.27, -0.44)
 		var v: Vector3 = (tip - _tips[i]) / dt - (player.velocity as Vector3)
 		_tips[i] = tip
 		if v.length() < 1.8 or v.length() > 60.0 or _hit_cool > 0.0:
 			continue
 		var ore: Ore = Ore.touching(get_tree(), tip)
 		if ore != null:
-			_hit_cool = 0.22
-			ore.hit(clampf(v.length() / 3.0, 0.7, 1.5), tip)
-			buzz(0.9, 0.08)
+			_hit_cool = 0.20
+			ore.hit(float(gear.info["damage"]) * clampf(v.length() / 4.5, 0.85, 1.05), int(gear.info["tier"]), tip)
+			buzz(1.0, 0.09)
 		elif _tink_cool <= 0.0:
 			var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(pos, tip, 1)
-			if not _space().intersect_ray(q).is_empty():
-				_tink_cool = 0.3
-				Sfx.play("tink", tip, -6.0)
-				buzz(0.4, 0.04)
+			var h: Dictionary = _space().intersect_ray(q)
+			if not h.is_empty():
+				_tink_cool = 0.28
+				Sfx.play("tink", tip, -5.0)
+				MeshLib.burst(get_tree().current_scene, h["position"], h["normal"], 4, Color(0.62, 0.56, 0.52), 0.018, 2.2, 8.0, 0.4)
+				buzz(0.45, 0.04)
 
 
 # --- looks ------------------------------------------------------------------
@@ -355,8 +445,7 @@ func swing(dt: float) -> void:
 func _process(dt: float) -> void:
 	if player == null:
 		return
-	var to: Vector3 = target()
-	global_position = to if state == FREE and pos.distance_to(to) < 0.15 else pos
+	global_position = shown()
 	global_basis = ctrl.global_basis.orthonormalized()
 	_fingers(dt)
 
@@ -371,9 +460,9 @@ func _fingers(dt: float) -> void:
 	var ok_sign: bool = t > 0.7 and g < 0.2
 	if ok_sign:
 		want = [0.80, 0.62, 0.0]   # pointer meets thumb, the other stays up
-	if pick_out or held != null or bag != null:
-		var k: float = 0.86 if pick_out else 0.52
-		want = [0.6, maxf(k, t * 0.95), k]
+	if gear != null or held != null:
+		var k: float = 0.86 if gear != null and gear.kind != "boom" else 0.52
+		want = [0.6, maxf(0.30 + 0.6 * t if gear != null and gear.kind in ["hook", "drill"] else k, t * 0.95), k]
 	elif state == GRAB:
 		want = [0.25, 0.5, 0.5]
 	elif state == TOUCH:
@@ -382,7 +471,7 @@ func _fingers(dt: float) -> void:
 
 	# hold a sign for a moment and the hand says it
 	var now: String = ""
-	if state == FREE and held == null and bag == null and not pick_out:
+	if state == FREE and held == null and gear == null:
 		if thumb_up and (global_basis * HandModel.SIDE).y > 0.55:
 			now = "Done!"
 		elif ok_sign:
@@ -391,35 +480,9 @@ func _fingers(dt: float) -> void:
 	_sign = now
 	if _sign_t > 0.35 and _sign_t < 50.0:
 		_sign_t = 99.0
-		_say.text = now
-		_say_t = 1.1
-		Sfx.play("coin" if now == "Done!" else "pocket", pos, -8.0)
+		say(now)
+		Sfx.play("done" if now == "Done!" else "ok", pos, -6.0)
 		buzz(0.3, 0.05)
 	_say_t -= dt
 	_say.visible = _say_t > 0.0
 	_say.global_position = global_position + Vector3.UP * (0.15 + 0.05 * (1.1 - maxf(_say_t, 0.0)))
-
-
-func _rebuild_pick() -> void:
-	_pick_level = Game.level("pick")
-	if _pick:
-		_pick.queue_free()
-	var m: MeshLib = MeshLib.new()
-	var wood: Color = MeshLib.matte(Color(0.62, 0.42, 0.24))
-	var heads: Array[Color] = [MeshLib.matte(Color.GRAY), MeshLib.matte(Color(0.60, 0.56, 0.54)), MeshLib.matte(Color(0.68, 0.76, 0.86)), MeshLib.glow(Color(0.50, 0.95, 0.95), 0.4), MeshLib.glow(Color(1.0, 0.52, 0.88), 0.6)]
-	var c: Color = heads[_pick_level]
-	m.tube(Vector3(0, 0, 0.12), Vector3(0, 0, -0.52), 0.016, 0.019, 7, wood)
-	for i: int in 4:   # leather grip
-		m.tube(Vector3(0, 0, 0.10 - 0.035 * i), Vector3(0, 0, 0.078 - 0.035 * i), 0.0205, 0.0205, 7, MeshLib.matte(Color(0.36, 0.22, 0.17)))
-	m.gloss([0.0, 0.1, 1.0, 1.0, 1.0][_pick_level])
-	m.box(Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.46)), Vector3(0.055, 0.11, 0.075), c.darkened(0.2))
-	for s: float in [-1.0, 1.0]:
-		m.tube(Vector3(0, 0.04 * s, -0.47), Vector3(0, 0.17 * s, -0.475), 0.034, 0.025, 6, c)
-		m.tube(Vector3(0, 0.17 * s, -0.475), Vector3(0, 0.29 * s, -0.445), 0.025, 0.003, 6, c.lightened(0.08))
-	if _pick_level >= 3:
-		for s: float in [-1.0, 1.0]:
-			m.crystal(Vector3(0.02 * s, 0, -0.50), Vector3(0.3 * s, 0, -1), 0.11, 0.022, c.lightened(0.2))
-	m.ink(0.0035)
-	_pick = m.node()
-	add_child(_pick)
-	_pick.visible = false
