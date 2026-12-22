@@ -1,0 +1,9 @@
+.godot/
+android/
+addons/
+build/
+*.apk
+*.keystore
+!test.keystore
+tools/raw/
+tests/raw/

@@ -1,0 +1,63 @@
+name: Build Quest APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: apk
+  cancel-in-progress: true
+env:
+  GODOT: 4.6.3-stable
+  VENDORS: 5.2.1-stable
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Get Godot, templates and the VR plugin
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          mkdir -p ~/dl && cd ~/dl
+          gh release download "$GODOT" -R godotengine/godot -p "Godot_v${GODOT}_linux.x86_64.zip" -p "Godot_v${GODOT}_export_templates.tpz"
+          gh release download "$VENDORS" -R GodotVR/godot_openxr_vendors -p "*addon.zip"
+          unzip -q "Godot_v${GODOT}_linux.x86_64.zip" && sudo install "Godot_v${GODOT}_linux.x86_64" /usr/local/bin/godot
+          T=~/.local/share/godot/export_templates/${GODOT/-/.}
+          mkdir -p "$T" && unzip -q -j "Godot_v${GODOT}_export_templates.tpz" 'templates/android*' templates/version.txt -d "$T"
+          mkdir v && unzip -q ./*addon.zip -d v
+          mkdir -p "$GITHUB_WORKSPACE/addons" && cp -r "$(find v -type d -name godotopenxrvendors | head -1)" "$GITHUB_WORKSPACE/addons/"
+          ls "$T" "$GITHUB_WORKSPACE/addons/godotopenxrvendors"
+      - name: Import and test the game
+        run: |
+          godot --headless --import || true
+          godot --headless --import
+          timeout 600 godot --headless --fixed-fps 90 --path . res://tests/test.tscn 2>&1 | tee /tmp/test.log | grep -E "PASS|FAIL|RESULT|SCRIPT ERROR|Parse Error"
+          grep -q "ALL PASSED" /tmp/test.log
+      - name: Export the APK
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          mkdir -p ~/.config/godot build
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/java_sdk_path = "%s"\nexport/android/android_sdk_path = "%s"\n' "$JAVA_HOME" "$ANDROID_HOME" > ~/.config/godot/editor_settings-4.6.tres
+          sed -i "s|^version/code=.*|version/code=${GITHUB_RUN_NUMBER}|; s|^version/name=.*|version/name=\"0.${GITHUB_RUN_NUMBER}\"|" export_presets.cfg
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$PWD/test.keystore" GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android
+          godot --headless --install-android-build-template --export-release Quest build/Molehaul.apk 2>&1 | tail -80
+          test -s build/Molehaul.apk
+      - name: Check the APK
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs build/Molehaul.apk | head -3
+          "$BT/aapt2" dump badging build/Molehaul.apk | grep -E "^package|sdkVersion|targetSdk|native-code|uses-feature|launchable" 
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml build/Molehaul.apk | grep -iE "oculus|IMMERSIVE_HMD|headtracking|supportedDevices|quest|focusaware" || true
+          unzip -l build/Molehaul.apk | grep -E "\.so$|cave.scn|props"
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml build/Molehaul.apk | grep -q "com.oculus.intent.category.VR"
+          unzip -l build/Molehaul.apk | grep -q libopenxr_loader.so
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "v0.${GITHUB_RUN_NUMBER}" build/Molehaul.apk --title "Molehaul 0.${GITHUB_RUN_NUMBER}" --notes "Quest test build. Download Molehaul.apk and install it on the headset."
