@@ -127,7 +127,7 @@ static func seller() -> Node3D:
 
 static func tuning() -> Node3D:
 	var root: Node3D = _board(1.6, 1.35, "MOVEMENT TUNING")
-	var rows: Array = [["jump", "Jump power"], ["max_speed", "Top speed"], ["slip", "Paw slide"], ["gravity", "Gravity"], ["arm", "Arm length"], ["turn", "Turning"]]
+	var rows: Array = [["jump", "Jump power"], ["max_speed", "Top speed"], ["snap", "Snap-off"], ["gravity", "Gravity"], ["arm", "Arm length"], ["turn", "Turning"]]
 	for i: int in rows.size():
 		var key: String = rows[i][0]
 		var y: float = 1.60 - i * 0.2

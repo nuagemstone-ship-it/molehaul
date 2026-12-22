@@ -36,9 +36,10 @@ const LAMPS: Array = [{"name": "Headlamp", "cost": 0}, {"name": "Bright headlamp
 const SPRINGS: Array = [{"name": "Paws", "cost": 0}, {"name": "Spring paws", "cost": 500}]
 
 ## Movement feel. These are the starting values; the board in camp changes them in-game.
-const TUNE_DEFAULT: Dictionary = {"jump": 1.2, "max_speed": 9.0, "slip": 0.02, "gravity": 8.5, "arm": 1.0, "turn": 0.0}
+## snap = how early a paw lets go once your push slows down (higher = sooner).
+const TUNE_DEFAULT: Dictionary = {"jump": 1.15, "max_speed": 10.0, "snap": 0.55, "gravity": 8.5, "arm": 1.0, "turn": 0.0}
 const TUNE_LIMITS: Dictionary = {
-	"jump": [0.8, 2.0, 0.1], "max_speed": [4.0, 16.0, 1.0], "slip": [0.0, 0.3, 0.02],
+	"jump": [0.8, 2.5, 0.1], "max_speed": [4.0, 18.0, 1.0], "snap": [0.2, 0.9, 0.05],
 	"gravity": [4.0, 14.0, 0.5], "arm": [0.8, 1.5, 0.1], "turn": [0.0, 1.0, 1.0],
 }
 
@@ -145,7 +146,7 @@ func save_game() -> void:
 		return
 	var f: FileAccess = FileAccess.open(SAVE, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"coins": coins, "levels": levels, "pouch": pouch, "tune": tune}))
+		f.store_string(JSON.stringify({"coins": coins, "levels": levels, "pouch": pouch, "tune2": tune}))
 
 
 func load_game() -> void:
@@ -159,7 +160,7 @@ func load_game() -> void:
 	var lv: Dictionary = data.get("levels", {})
 	for k: String in levels.keys():
 		levels[k] = clampi(int(lv.get(k, 0)), 0, table(k).size() - 1)
-	var tn: Dictionary = data.get("tune", {})
+	var tn: Dictionary = data.get("tune2", {})
 	for k: String in TUNE_DEFAULT.keys():
 		var lim: Array = TUNE_LIMITS[k]
 		tune[k] = clampf(float(tn.get(k, TUNE_DEFAULT[k])), float(lim[0]), float(lim[1]))

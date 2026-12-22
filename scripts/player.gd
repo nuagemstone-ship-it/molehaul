@@ -2,7 +2,8 @@ class_name Player
 extends Node3D
 ## The body: moved by the paws, by momentum, and by you really walking about.
 
-const HISTORY: int = 6
+const PUSH_MEMORY: float = 0.18   ## a push counts for this long, so you don't need perfect timing
+const PUSH_MIN: float = 1.1       ## slower than this just moves you, without launching
 const HOME_HOLD: float = 1.2
 
 var origin: XROrigin3D
@@ -16,8 +17,11 @@ var spawn: Vector3 = Vector3(0, -2.0, 2.5)
 var flat: bool = false      ## true = no headset, keyboard and mouse
 var scripted: bool = false  ## true = tests drive the paws
 
-var _hist: Array[Vector3] = []
-var _was_contact: bool = false
+var _hist: Array[Vector3] = []   # body speed on each recent tick of a push
+var _contact: bool = false
+var _contact_t: float = 0.0
+var _travel: Vector3 = Vector3.ZERO  # how far this push has moved you
+var _carry: Vector3 = Vector3.ZERO  # speed you had when your hand came down
 var _turn_ready: bool = true
 var _home_t: float = 0.0
 var _fade: MeshInstance3D
@@ -63,6 +67,8 @@ func _ready() -> void:
 		add_child(p)
 		p.setup(self, c, l)
 		paws.append(p)
+	paws[0].other = paws[1]
+	paws[1].other = paws[0]
 	lamp = SpotLight3D.new()
 	lamp.spot_angle = 52.0
 	lamp.spot_attenuation = 0.8
@@ -84,6 +90,7 @@ func teleport(p: Vector3) -> void:
 	body.global_position = p
 	velocity = Vector3.ZERO
 	_hist.clear()
+	_contact = false
 	for w: Paw in paws:
 		w.reset()
 
@@ -134,55 +141,106 @@ func _vr_move(dt: float) -> void:
 	var moved: Vector3 = _slide(want, false)
 	origin.global_position += moved - want
 
-	var total: Vector3 = Vector3.ZERO
-	var n: int = 0
-	var any_grab: bool = false
+	var grabs: Array[Paw] = []
+	var plants: Array[Paw] = []
+	var lift: Vector3 = Vector3.ZERO
 	for p: Paw in paws:
-		p.handle_items()
 		p.solve(dt)
-		any_grab = any_grab or p.grabbed
-	for p: Paw in paws:
-		if p.grabbed or (p.touching and not any_grab):
-			total += p.push
-			n += 1
+		p.handle_items(dt)
+		if p.state == Paw.GRAB:
+			grabs.append(p)
+		elif p.state == Paw.TOUCH:
+			plants.append(p)
+		elif p.state == Paw.GLIDE:
+			lift += p.push
+	# a hand that is only resting on the ground must not hold back the one that pushes
+	if plants.size() == 2 and grabs.is_empty():
+		if plants[0].speed > 0.5 and plants[1].speed < plants[0].speed * 0.4:
+			plants.remove_at(1)
+		elif plants[1].speed > 0.5 and plants[0].speed < plants[1].speed * 0.4:
+			plants.remove_at(0)
+	var use: Array[Paw] = grabs if not grabs.is_empty() else plants
 
-	if n > 0:
-		var step: Vector3 = _slide((total / n).limit_length(0.4), false)
+	if not use.is_empty():
+		if not _contact:
+			_contact = true
+			_contact_t = 0.0
+			_carry = velocity
+			_travel = Vector3.ZERO
+			_hist.clear()
+		_contact_t += dt
+		var total: Vector3 = Vector3.ZERO
+		for p: Paw in use:
+			total += p.push
+		var step: Vector3 = _slide((total / use.size()).limit_length(0.4), false)
 		origin.global_position += step
-		_hist.append(step / dt)
-		if _hist.size() > HISTORY:
+		if _contact_t > dt * 2.5:   # the first moment only cancels your landing speed
+			_hist.append(step / dt)
+			_travel += step
+		while _hist.size() > int(ceilf(PUSH_MEMORY / dt)):
 			_hist.pop_front()
 		velocity = Vector3.ZERO
-		_was_contact = true
+		# snap off: your push peaked and is slowing down, so fly
+		if grabs.is_empty():
+			var best: Vector3 = _best_push()
+			var now: float = _recent(3).length()
+			if best.length() > PUSH_MIN and _travel.length() > 0.14 and now < best.length() * Game.t("snap"):
+				_launch(best)
+				for p: Paw in paws:
+					p.let_go_of_rock()
 	else:
-		if _was_contact:
-			_was_contact = false
-			velocity = _launch()
-			_hist.clear()
+		if _contact:
+			_launch(_best_push())
 		velocity.y -= Game.t("gravity") * dt
 		if on_ground:
 			var f: float = exp(-4.0 * dt)
 			velocity.x *= f
 			velocity.z *= f
 		velocity = velocity.limit_length(22.0)
-		origin.global_position += _slide(velocity * dt, true)
+		origin.global_position += _slide(velocity * dt + lift, true)
 	for p: Paw in paws:
 		p.swing(dt)
 		p.grip_edge = false
 		p.trigger_edge = false
 
 
-func _launch() -> Vector3:
-	if _hist.is_empty():
-		return Vector3.ZERO
+func _recent(n: int) -> Vector3:
 	var v: Vector3 = Vector3.ZERO
-	for h: Vector3 in _hist:
-		v += h
-	v /= float(_hist.size())
-	if v.length() < 0.5:
-		return Vector3.ZERO
+	var k: int = mini(n, _hist.size())
+	for i: int in k:
+		v += _hist[_hist.size() - 1 - i]
+	return v / maxf(1.0, float(k))
+
+
+## The fastest stretch of the push you just made (about 45 ms of it).
+func _best_push() -> Vector3:
+	var w: int = 4
+	if _hist.size() < w:
+		return _recent(w)
+	var best: Vector3 = Vector3.ZERO
+	for i: int in _hist.size() - w + 1:
+		var v: Vector3 = Vector3.ZERO
+		for j: int in w:
+			v += _hist[i + j]
+		v /= float(w)
+		if v.length_squared() > best.length_squared():
+			best = v
+	return best
+
+
+func _launch(v: Vector3) -> void:
+	_contact = false
+	_hist.clear()
+	if v.length() < 0.5 or (_travel.length() < 0.10 and _contact_t < 0.2):   # just planting a hand stops you
+		velocity = Vector3.ZERO
+		return
 	var spring: float = 1.15 if Game.level("spring") > 0 else 1.0
-	return (v * Game.t("jump") * spring).limit_length(Game.t("max_speed") * spring)
+	velocity = v * Game.t("jump") * spring
+	# quick pushes while running add to the speed you already had
+	if _contact_t < 0.30 and v.length() > PUSH_MIN:
+		velocity += v.normalized() * maxf(0.0, _carry.dot(v.normalized())) * 0.35
+	velocity = velocity.limit_length(Game.t("max_speed") * spring)
+	velocity.y = minf(velocity.y, 7.2 * spring)   # about 3 m straight up at most
 
 
 ## Moves the body, sliding along rock. Returns how far it really went.
@@ -214,7 +272,7 @@ func _read_input(dt: float) -> void:
 	for p: Paw in paws:
 		var g: float = p.ctrl.get_float("grip")
 		var t: float = p.ctrl.get_float("trigger")
-		var g2: bool = g > (0.35 if p.grip else 0.55)
+		var g2: bool = g > (0.40 if p.grip else 0.70)
 		var t2: bool = t > (0.35 if p.trigger else 0.55)
 		p.grip_edge = g2 and not p.grip
 		p.trigger_edge = t2 and not p.trigger

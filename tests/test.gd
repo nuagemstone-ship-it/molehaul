@@ -61,6 +61,7 @@ func _ready() -> void:
 	await rest()
 	await run()
 	await jump()
+	await feel()
 	await climb()
 	await shove()
 	await turn_by_wall()
@@ -82,13 +83,18 @@ func rest() -> void:
 	ok("stands still on the floor", not h.is_empty() and pl.head_pos().distance_to(a) < 0.02, "head %.2f m up, drift %.3f m" % [a.y - (h["position"] as Vector3).y, pl.head_pos().distance_to(a)])
 
 
+## Real arms speed up and slow down again (minimum-jerk curve).
+func _ease(t: float) -> float:
+	return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+
+
 func stroke(i: int, a: Vector3, b: Vector3, secs: float) -> void:
 	# absolute controller path in play space, so body motion does not cheat
 	var n: int = int(secs / DT)
 	var org: XROrigin3D = pl.origin
 	var headl: Vector3 = pl.cam.position
 	for k: int in n:
-		var off: Vector3 = a.lerp(b, float(k + 1) / n)
+		var off: Vector3 = a.lerp(b, _ease(float(k + 1) / n))
 		if i == 2:
 			pl.paws[0].ctrl.position = headl + Vector3(-0.25, 0, 0) + off
 			pl.paws[1].ctrl.position = headl + Vector3(0.25, 0, 0) + off
@@ -106,7 +112,7 @@ func run() -> void:
 	for c: int in 4:
 		for i: int in 2:
 			await stroke(i, Vector3(0, -0.52, -0.45), Vector3(0, -0.70, 0.30), 0.18)
-			top = maxf(top, Vector2(pl._launch().x, pl._launch().z).length())
+			top = maxf(top, Vector2(pl.velocity.x, pl.velocity.z).length())
 			await stroke(i, Vector3(0, -0.45, 0.30), Vector3(0, -0.3, -0.45), 0.10)
 			top = maxf(top, Vector2(pl.velocity.x, pl.velocity.z).length())
 	var d: Vector3 = pl.head_pos() - a
@@ -124,7 +130,77 @@ func jump() -> void:
 	for k: int in 90:
 		await tick()
 		top = maxf(top, pl.head_pos().y)
-	ok("jumps by pushing down with both paws", top - y > 0.7 and top - y < 3.5, "%.2f m high" % (top - y))
+	ok("hard push down jumps high", top - y > 0.7 and top - y < 3.6, "%.2f m high" % (top - y))
+
+
+func _peak(y: float) -> float:
+	var top: float = y
+	for k: int in 100:
+		await tick()
+		top = maxf(top, pl.head_pos().y)
+	return top - y
+
+
+func feel() -> void:
+	# an ordinary push, then relax the arms slowly like a person does
+	pl.teleport(Vector3(0, -2.0, 2.0))
+	idle_hands()
+	await tick(60)
+	var y: float = pl.head_pos().y
+	await stroke(2, Vector3(0, -0.42, -0.15), Vector3(0, -0.88, -0.1), 0.26)
+	var h: float = await _peak(y)
+	ok("ordinary push jumps, even if you don't pull your hands back", h > 0.55 and h < 2.2, "%.2f m" % h)
+
+	# same, with grip squeezed the whole time, as people hold controllers
+	pl.teleport(Vector3(0, -2.0, 2.0))
+	idle_hands()
+	grip(0, true)
+	grip(1, true)
+	await tick(60)
+	y = pl.head_pos().y
+	await stroke(2, Vector3(0, -0.42, -0.15), Vector3(0, -0.88, -0.1), 0.26)
+	h = await _peak(y)
+	ok("holding grip doesn't glue you to the ground", h > 0.55, "%.2f m" % h)
+	grip(0, false)
+	grip(1, false)
+
+	# one hand resting on the ground while the other pushes
+	pl.teleport(Vector3(0, -2.0, 4.0))
+	idle_hands()
+	await tick(60)
+	hand(0, Vector3(-0.3, -0.62, 0.0))
+	await tick(20)
+	var z: float = pl.head_pos().z
+	await stroke(1, Vector3(0, -0.50, -0.45), Vector3(0, -0.72, 0.25), 0.22)
+	await tick(45)
+	ok("a resting hand doesn't hold you back", z - pl.head_pos().z > 1.2, "%.1f m" % (z - pl.head_pos().z))
+
+	# flying forward, then planting a hand: it must stop you
+	pl.teleport(Vector3(0, -2.35, 5.0))
+	idle_hands()
+	await tick(4)
+	pl.velocity = Vector3(0, 0, -6.0)
+	await tick(3)
+	for k: int in 10:
+		pl.paws[1].ctrl.position = pl.cam.position + Vector3(0.25, -0.3, -0.3).lerp(Vector3(0.25, -0.75, -0.3), (k + 1) / 10.0)
+		await tick()
+	await tick(6)
+	var v: float = Vector2(pl.velocity.x, pl.velocity.z).length()
+	z = pl.head_pos().z
+	await tick(20)
+	ok("planting a hand stops you", absf(pl.head_pos().z - z) < 0.12, "%.2f m drift, %.1f m/s" % [absf(pl.head_pos().z - z), v])
+
+	# leaning on a wall without grip must not hold you up
+	pl.teleport(Vector3(18, -21, -36))
+	idle_hands()
+	var w: Dictionary = ray(pl.head_pos(), pl.head_pos() + Vector3(8, 0, 0))
+	pl.teleport((w["position"] as Vector3) + Vector3(-0.5, 0, 0))
+	y = pl.head_pos().y
+	for i: int in 2:
+		hand(i, Vector3(0.6, -0.15, -0.2 if i == 0 else 0.2))
+	await tick(90)
+	ok("no Spider-Man: a bare hand slides down walls", y - pl.head_pos().y > 0.6, "slid %.1f m" % (y - pl.head_pos().y))
+	idle_hands()
 
 
 func climb() -> void:
@@ -309,7 +385,18 @@ func economy() -> void:
 			ok("three nuggets drop and stay in the cave", near == 3, str(near))
 		else:
 			ok("stone pickaxe can't break frostquartz", not ore.broken)
-	pl.paws[1].toggle_pick()
+	# pass the pickaxe to the other hand
+	pl.teleport(Vector3(0, -1.6, 1))
+	pl.paws[1].ctrl.global_transform = Transform3D(Basis.IDENTITY, pl.head_pos() + Vector3(0.2, -0.3, -0.3))
+	pl.paws[0].ctrl.global_transform = Transform3D(Basis.from_euler(Vector3(0, 1.0, 0.5)), pl.head_pos() + Vector3(0.2, -0.27, -0.45))
+	await tick(2)
+	grip(0, true)
+	await tick(2)
+	ok("you can pass the pickaxe between hands", pl.paws[0].pick_out and not pl.paws[1].pick_out)
+	grip(0, false)
+	pl.paws[0].toggle_pick()
+	pl.paws[0].ctrl.basis = Basis.IDENTITY
+	pl.paws[1].ctrl.basis = Basis.IDENTITY
 	Game.pouch.clear()
 	for k: int in 7:
 		Game.pocket("copper")
@@ -318,9 +405,15 @@ func economy() -> void:
 	var st: Loose = get_tree().get_nodes_in_group("loose")[3]
 	pl.teleport(st.global_position + Vector3.UP * 0.55)
 	pl.paws[1].ctrl.global_position = st.global_position + Vector3.UP * 0.1
+	st.global_basis = Basis.from_euler(Vector3(0.7, 1.9, -0.4))
 	await tick(3)
+	var rel: Basis = pl.paws[1].ctrl.global_basis.inverse() * st.global_basis
 	grip(1, true)
 	await tick(3)
+	pl.paws[1].ctrl.rotate_x(0.6)
+	await tick(8)
+	var rel2: Basis = pl.paws[1].ctrl.global_basis.inverse() * st.global_basis
+	ok("a stone keeps the angle you grabbed it at", rel.get_rotation_quaternion().angle_to(rel2.get_rotation_quaternion()) < 0.05)
 	ok("grip picks up a stone", pl.paws[1].held == st)
 	for k: int in 10:
 		pl.paws[1].ctrl.global_position += Vector3(0, 0.03, 0)
